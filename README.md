@@ -26,10 +26,10 @@ jarvis-windows/
 ├── .gitignore
 │
 ├── config/
-│   ├── settings.json       ← configuración del usuario ⭐
-│   └── voz.json            ← configuración de la voz
+│   ├── settings.json       ← configuración del usuario, tu nombre y tipo
+│   └── voz.json            ← configuración de la voz (Actualmente voz de hombre)
 │
-├── credentials/            ← NUNCA se sube a git
+├── credentials/            ← Este archivo no se sube, debes crearlo
 │   ├── google_credentials.json
 │   ├── google_token.json
 │   └── .env
@@ -54,7 +54,7 @@ jarvis-windows/
 ### 1. Requisitos
 
 - Windows 10/11
-- Python 3.10 o superior
+- Python 3.10 o superior (Python para Windows)
 - Conexión a internet (para voz y Google Calendar)
 - Micrófono
 
@@ -64,7 +64,7 @@ jarvis-windows/
 pip install sounddevice numpy edge-tts pygame pyttsx3 websockets SpeechRecognition pyaudio google-auth-oauthlib google-auth-httplib2 google-api-python-client tzlocal
 ```
 
-> ⚠️ Si `pyaudio` falla en Windows:
+> Si `pyaudio` falla en Windows:
 >
 > ```bash
 > pip install pipwin
@@ -133,12 +133,13 @@ Ajusta `rate` para la velocidad: `"+10%"` más rápido, `"-10%"` más lento.
    ```
    credentials/google_credentials.json
    ```
-7. Ve a **Pantalla de consentimiento OAuth** → **Usuarios de prueba** → agrega tu correo Gmail
+7. Ve a **Pantalla de consentimiento OAuth** → **Usuarios de prueba** → agrega tu correo Gmail, con el que vas a agendar en Google Calendar
 8. La primera vez que uses el calendario, se abrirá el navegador para autorizar. Después el token se guarda automáticamente en `credentials/google_token.json`
 
 ### 6. Configurar las terminales (opcional)
 
 Crea o edita `terminales.bat` en la raíz del proyecto con los comandos que quieras ejecutar al llegar a casa:
+Ejemplo:
 
 ```bat
 @echo off
@@ -161,6 +162,8 @@ Jarvis abre las 3 terminales y las organiza automáticamente:
 
 ## 🚀 Uso
 
+Debes ejecutar en la raíz principal del proyecto:
+
 ```bash
 python jarvis.py
 ```
@@ -170,7 +173,7 @@ Al arrancar:
 1. Se abre la esfera visual en el navegador
 2. El punto verde indica que el WebSocket está conectado
 3. Jarvis calibra el micrófono (2 segundos)
-4. Listo para escuchar
+4. Después de pasados los dos segundos, jarvis estará listo para escuchar y ejecutar los comandos.
 
 ---
 
@@ -238,25 +241,6 @@ Dos aplausos en menos de 2 segundos activan la **secuencia de bienvenida**:
 3. Abre VS Code en tu proyecto
 4. Ejecuta `terminales.bat` y organiza las ventanas
 
----
-
-## 🎨 Esfera visual
-
-La esfera cambia de color según el estado de Jarvis:
-
-| Color               | Estado                 |
-| ------------------- | ---------------------- |
-| 🟣 Morado           | En espera              |
-| 🟠 Fucsia / naranja | Hablando               |
-| 🟢 Verde            | Escuchando activamente |
-
-El punto en la esquina superior derecha indica la conexión WebSocket:
-
-- 🟢 Verde → conectado
-- ⚫ Gris → desconectado (recarga la página)
-
----
-
 ## 🔧 Ajuste del micrófono
 
 Si Jarvis no detecta los aplausos correctamente, ajusta `threshold` en `settings.json`:
@@ -283,7 +267,7 @@ Si la voz de Jarvis se escucha a sí misma como comando, sube el delay en `modul
 
 ## 📝 Notas
 
-- `credentials/` nunca se sube a git — contiene tus claves privadas
-- `terminales.bat` tampoco se sube — es específico de tu máquina
+- `credentials/` es una carpeta que no subo a git — contiene las claves privadas, debes crearla manualmente.
+- `terminales.bat` tampoco se sube — es específico de tu máquina y lo que quieras crear
 - El token de Google se renueva automáticamente, no necesitas re-autorizar
-- Jarvis funciona sin Google Calendar (las fases 1–1.5 son completamente locales)
+- Jarvis funciona sin Google Calendar, no es necesario si no quieres hacer el proceso de google, jarvis se ejecuta normal.
