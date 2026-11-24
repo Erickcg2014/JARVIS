@@ -1,0 +1,19 @@
+[Unit]
+Description=Jarvis (backend)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=ubuntu
+WorkingDirectory=/opt/jarvis/app
+Environment=TZ=America/Bogota
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/opt/jarvis/venv/bin/uvicorn backend.main:app --host 127.0.0.1 --port 8000 --proxy-headers --forwarded-allow-ips=127.0.0.1
+Restart=always
+RestartSec=5
+# Endurecimiento básico
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

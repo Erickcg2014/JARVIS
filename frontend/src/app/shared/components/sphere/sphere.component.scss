@@ -1,0 +1,120 @@
+:host {
+  display: inline-block;
+}
+
+.sphere-root {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition:
+    width 0.45s cubic-bezier(0.4, 0, 0.2, 1),
+    height 0.45s cubic-bezier(0.4, 0, 0.2, 1);
+
+  // Color del HUD según estado
+  --hud: #5b9fd4;
+  &.st-listening {
+    --hud: #4eca8b;
+  }
+  &.st-thinking {
+    --hud: #a06ae0;
+  }
+  &.st-speaking {
+    --hud: #62a6ff;
+  }
+}
+
+.cv {
+  position: relative;
+  z-index: 1;
+  display: block;
+  transition:
+    width 0.45s cubic-bezier(0.4, 0, 0.2, 1),
+    height 0.45s cubic-bezier(0.4, 0, 0.2, 1),
+    filter 0.5s ease;
+  filter: drop-shadow(0 0 22px color-mix(in srgb, var(--hud) 45%, transparent));
+}
+
+/* ── HUD ─────────────────────────────────────────────────── */
+.hud {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  overflow: visible;
+}
+
+.ring {
+  fill: none;
+  stroke: var(--hud);
+  transform-origin: 100px 100px;
+  transition: stroke 0.5s ease;
+}
+
+.ring-ticks line {
+  stroke: var(--hud);
+  stroke-width: 0.6;
+  opacity: 0.45;
+}
+.ring-ticks {
+  animation: spin 90s linear infinite;
+}
+
+.ring-thin {
+  stroke-width: 0.35;
+  opacity: 0.35;
+}
+
+.ring-arc-a {
+  stroke-width: 1.4;
+  stroke-dasharray: 60 22 8 22 30 40;
+  stroke-linecap: round;
+  opacity: 0.7;
+  animation: spin 24s linear infinite;
+}
+
+.ring-arc-b {
+  stroke-width: 0.8;
+  stroke-dasharray: 4 6;
+  opacity: 0.4;
+  animation: spin-rev 40s linear infinite;
+}
+
+// Más rápido cuando Jarvis está activo
+.st-listening,
+.st-speaking {
+  .ring-arc-a {
+    animation-duration: 8s;
+    opacity: 0.9;
+  }
+  .ring-arc-b {
+    animation-duration: 14s;
+    opacity: 0.6;
+  }
+}
+.st-thinking {
+  .ring-arc-a {
+    animation-duration: 4s;
+  }
+  .ring-arc-b {
+    animation-duration: 6s;
+  }
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@keyframes spin-rev {
+  to {
+    transform: rotate(-360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ring {
+    animation: none !important;
+  }
+}

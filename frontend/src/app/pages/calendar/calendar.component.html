@@ -1,0 +1,74 @@
+<div class="page-container">
+  <h2 class="page-title">▦ Agenda</h2>
+
+  <!-- Selector de fecha -->
+  <div class="date-bar">
+    <input
+      type="date"
+      class="date-picker"
+      [value]="fecha()"
+      (change)="loadDate($any($event.target).value)"
+    />
+    <span class="fecha-display">{{ fechaDisplay }}</span>
+    <button class="btn btn-ghost" (click)="loadToday()">Hoy</button>
+    <button class="btn" style="margin-left: auto" (click)="toggleForm()">
+      {{ showForm() ? "✕ Cancelar" : "+ Nuevo evento" }}
+    </button>
+  </div>
+
+  <!-- Formulario nuevo evento -->
+  <div class="card form-card" *ngIf="showForm()">
+    <div class="form-row">
+      <input [(ngModel)]="newEvent.titulo" placeholder="Título del evento *" />
+    </div>
+    <div class="form-row-inline">
+      <input
+        [(ngModel)]="newEvent.fecha"
+        type="date"
+        class="date-input"
+        placeholder="Fecha *"
+      />
+      <input
+        [(ngModel)]="newEvent.hora"
+        type="time"
+        class="date-input"
+        placeholder="Hora (opcional)"
+      />
+      <input
+        [(ngModel)]="newEvent.duracion_min"
+        type="number"
+        class="duration-input"
+        placeholder="Duración (min)"
+      />
+    </div>
+    <div class="form-row">
+      <input
+        [(ngModel)]="newEvent.descripcion"
+        placeholder="Descripción (opcional)"
+      />
+    </div>
+    <button class="btn" (click)="create()">Guardar en Google Calendar</button>
+  </div>
+
+  <!-- Eventos -->
+  <div class="events-area" *ngIf="!loading()">
+    <div class="event-card card" *ngFor="let ev of eventos()">
+      <div class="event-time">
+        <span *ngIf="ev.todo_el_dia" class="all-day">Todo el día</span>
+        <span *ngIf="!ev.todo_el_dia" class="time-badge">{{ ev.hora }}</span>
+      </div>
+      <div class="event-body">
+        <div class="event-title">{{ ev.titulo }}</div>
+        <div class="event-desc" *ngIf="ev.descripcion">
+          {{ ev.descripcion }}
+        </div>
+      </div>
+    </div>
+
+    <div class="empty" *ngIf="eventos().length === 0">
+      <span>Sin eventos para este día.</span>
+    </div>
+  </div>
+
+  <div class="loading" *ngIf="loading()">Cargando agenda...</div>
+</div>

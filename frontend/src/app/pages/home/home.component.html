@@ -1,0 +1,298 @@
+<div
+  class="home"
+  [class.mode-chat]="mode() === 'chat'"
+  [class.mode-voice]="mode() === 'voice'"
+>
+  <!-- ══ Cabecera: saludo + reloj ══ -->
+  <header class="topbar">
+    <div class="hello">
+      <span class="hello-label">{{ greeting }}</span>
+      <span class="hello-name">Erick</span>
+    </div>
+
+    <div class="clock">
+      <span class="clock-time"
+        >{{ now() | date: "HH:mm"
+        }}<small>{{ now() | date: ":ss" }}</small></span
+      >
+      <span class="clock-date">{{ now() | date: "EEEE d 'de' MMMM" }}</span>
+    </div>
+  </header>
+
+  <!-- ══ Escenario: la esfera ══ -->
+  <section class="stage">
+    <div class="sphere-slot">
+      <app-sphere
+        [state]="sphereState()"
+        [size]="sphereSize()"
+        [hud]="mode() === 'voice'"
+      />
+    </div>
+
+    <div class="state-pill" [class]="'pill-' + sphereState()">
+      <span class="pill-dot"></span>
+      {{ mode() === "chat" ? "Jarvis · " : "" }}{{ stateLabel() }}
+    </div>
+
+    <!-- Subtítulo de la última respuesta (solo modo voz) -->
+    @if (mode() === "voice") {
+      <div class="caption" [class.visible]="lastReply() || voice.transcript()">
+        @if (sphereState() === "listening" && voice.transcript()) {
+          <p class="caption-user">“{{ voice.transcript() }}”</p>
+        } @else if (lastReply()) {
+          <p class="caption-text">{{ lastReply() }}</p>
+        }
+      </div>
+
+      @if (lastAction(); as act) {
+        <div class="caption-action">
+          @if (act.tipo === "musica") {
+            <div class="music-card">
+              <span class="music-icon">♫</span>
+              <span class="music-name">{{ act.nombre }}</span>
+              @if (act.abierto_en_pc) {
+                <span class="music-status">Sonando en el PC</span>
+                <span class="music-ctrls">
+                  <button (click)="musicControl('anterior')" title="Anterior">
+                    ⏮
+                  </button>
+                  <button
+                    (click)="musicControl('pausa')"
+                    title="Pausa / continuar"
+                  >
+                    ⏯
+                  </button>
+                  <button (click)="musicControl('siguiente')" title="Siguiente">
+                    ⏭
+                  </button>
+                </span>
+              } @else {
+                <a
+                  class="music-open"
+                  [href]="act.url ?? ''"
+                  target="_blank"
+                  rel="noopener"
+                  >▶ Abrir en YouTube</a
+                >
+              }
+            </div>
+          }
+          @if (act.tipo === "botones") {
+            <div class="music-menu">
+              @for (fila of act.botones ?? []; track $index) {
+                @for (b of fila; track b.texto) {
+                  @if (b.url) {
+                    <a
+                      class="music-option"
+                      [href]="b.url"
+                      target="_blank"
+                      rel="noopener"
+                      >{{ b.texto }}</a
+                    >
+                  }
+                }
+              }
+            </div>
+          }
+          @if (act.tipo === "confirmar_fin") {
+            <div class="music-menu">
+              <button class="music-option" (click)="keepMode()">💪 Sigo</button>
+              <button class="music-option danger" (click)="confirmStop()">
+                Sí, terminar
+              </button>
+            </div>
+          }
+          @if (act.tipo === "menu_musica") {
+            <div class="music-menu">
+              @for (o of act.opciones ?? []; track o.id) {
+                <button class="music-option" (click)="playOption(o.id)">
+                  {{ o.nombre }}
+                </button>
+              }
+            </div>
+          }
+        </div>
+      }
+
+      @if (wakeWord.isActive()) {
+        <div class="wake-hint">
+          <span class="wake-dot"></span> Di <strong>“Jarvis”</strong> para
+          activarme
+        </div>
+      }
+    }
+  </section>
+
+  <!-- ══ Chat (solo modo chat) ══ -->
+  @if (mode() === "chat") {
+    <section class="chat glass">
+      <div class="chat-messages" #chatScroll>
+        @if (jarvis.messages().length === 0) {
+          <div class="chat-empty">
+            <p>¿En qué te ayudo hoy?</p>
+          </div>
+        }
+
+        @for (msg of jarvis.messages(); track $index) {
+          <div
+            class="msg"
+            [class.from-user]="msg.role === 'user'"
+            [class.from-jarvis]="msg.role === 'jarvis'"
+          >
+            <div class="bubble">
+              <span class="bubble-text">{{ msg.content }}</span>
+              @if (msg.accion?.tipo === "musica") {
+                <div class="music-card">
+                  <span class="music-icon">♫</span>
+                  <span class="music-name">{{ msg.accion?.nombre }}</span>
+                  @if (msg.accion?.abierto_en_pc) {
+                    <span class="music-status">Sonando en el PC</span>
+                    <span class="music-ctrls">
+                      <button
+                        (click)="musicControl('anterior')"
+                        title="Anterior"
+                      >
+                        ⏮
+                      </button>
+                      <button
+                        (click)="musicControl('pausa')"
+                        title="Pausa / continuar"
+                      >
+                        ⏯
+                      </button>
+                      <button
+                        (click)="musicControl('siguiente')"
+                        title="Siguiente"
+                      >
+                        ⏭
+                      </button>
+                    </span>
+                  } @else {
+                    <a
+                      class="music-open"
+                      [href]="msg.accion?.url ?? ''"
+                      target="_blank"
+                      rel="noopener"
+                      >▶ Abrir en YouTube</a
+                    >
+                  }
+                </div>
+              }
+              @if (msg.accion?.tipo === "botones") {
+                <div class="music-menu">
+                  @for (fila of msg.accion?.botones ?? []; track $index) {
+                    @for (b of fila; track b.texto) {
+                      @if (b.url) {
+                        <a
+                          class="music-option"
+                          [href]="b.url"
+                          target="_blank"
+                          rel="noopener"
+                          >{{ b.texto }}</a
+                        >
+                      }
+                    }
+                  }
+                </div>
+              }
+              @if (msg.accion?.tipo === "confirmar_fin") {
+                <div class="music-menu">
+                  <button class="music-option" (click)="keepMode()">
+                    💪 Sigo
+                  </button>
+                  <button class="music-option danger" (click)="confirmStop()">
+                    Sí, terminar
+                  </button>
+                </div>
+              }
+              @if (msg.accion?.tipo === "menu_musica") {
+                <div class="music-menu">
+                  @for (o of msg.accion?.opciones ?? []; track o.id) {
+                    <button class="music-option" (click)="playOption(o.id)">
+                      {{ o.nombre }}
+                    </button>
+                  }
+                </div>
+              }
+            </div>
+          </div>
+        }
+
+        @if (jarvis.loading()) {
+          <div class="msg from-jarvis">
+            <div class="bubble typing">
+              <span></span><span></span><span></span>
+            </div>
+          </div>
+        }
+      </div>
+
+      <div class="composer">
+        <input
+          #chatInput
+          type="text"
+          placeholder="Escríbele a Jarvis…"
+          [ngModel]="input()"
+          (ngModelChange)="input.set($event)"
+          (keydown)="onEnter($event)"
+          [disabled]="jarvis.loading()"
+        />
+        <button
+          class="send"
+          (click)="send()"
+          [disabled]="!input().trim() || jarvis.loading()"
+          title="Enviar"
+        >
+          <svg viewBox="0 0 24 24" width="22" height="22">
+            <path d="M3 11.5 21 3l-8.5 18-2-7.5L3 11.5Z" fill="currentColor" />
+          </svg>
+        </button>
+      </div>
+    </section>
+  }
+
+  <!-- ══ Dock: Hablar / Escribir ══ -->
+  <nav class="dock glass">
+    <button
+      class="dock-btn talk"
+      [class.active]="mode() === 'voice'"
+      [class.live]="sphereState() === 'listening'"
+      (click)="talk()"
+    >
+      <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true">
+        <rect x="9" y="3" width="6" height="11" rx="3" fill="currentColor" />
+        <path
+          d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"
+          stroke="currentColor"
+          stroke-width="1.8"
+          fill="none"
+          stroke-linecap="round"
+        />
+      </svg>
+      <span>{{ sphereState() === "idle" ? "Hablar" : "Detener" }}</span>
+    </button>
+
+    <button
+      class="dock-btn write"
+      [class.active]="mode() === 'chat'"
+      (click)="write()"
+    >
+      <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true">
+        <path
+          d="M4 5.5A2.5 2.5 0 0 1 6.5 3h11A2.5 2.5 0 0 1 20 5.5v8a2.5 2.5 0 0 1-2.5 2.5H10l-4.5 4v-4H6.5A2.5 2.5 0 0 1 4 13.5v-8Z"
+          stroke="currentColor"
+          stroke-width="1.8"
+          fill="none"
+          stroke-linejoin="round"
+        />
+        <path
+          d="M8 8.5h8M8 11.5h5"
+          stroke="currentColor"
+          stroke-width="1.8"
+          stroke-linecap="round"
+        />
+      </svg>
+      <span>Escribir</span>
+    </button>
+  </nav>
+</div>

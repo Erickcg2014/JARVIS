@@ -1,0 +1,7 @@
+[Unit]
+Description=Jarvis: copia de seguridad de la base de datos
+
+[Service]
+Type=oneshot
+User=ubuntu
+ExecStart=/bin/bash /opt/jarvis/app/deploy/respaldo.sh

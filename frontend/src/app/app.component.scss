@@ -1,0 +1,350 @@
+.app-shell {
+  display: flex;
+  height: 100vh;
+  overflow: hidden;
+  position: relative;
+  background:
+    radial-gradient(
+      ellipse 60% 50% at 18% 12%,
+      rgba(64, 92, 180, 0.16),
+      transparent 70%
+    ),
+    radial-gradient(
+      ellipse 50% 45% at 85% 85%,
+      rgba(120, 70, 190, 0.13),
+      transparent 70%
+    ),
+    radial-gradient(
+      ellipse 70% 60% at 55% 45%,
+      rgba(40, 110, 160, 0.08),
+      transparent 75%
+    ),
+    var(--bg-primary);
+}
+
+/* Nebulosa que respira lentamente */
+.app-shell::before {
+  content: "";
+  position: fixed;
+  inset: -10%;
+  pointer-events: none;
+  z-index: 0;
+  background:
+    radial-gradient(
+      circle at 30% 70%,
+      rgba(91, 159, 212, 0.07),
+      transparent 40%
+    ),
+    radial-gradient(
+      circle at 75% 25%,
+      rgba(160, 106, 224, 0.06),
+      transparent 40%
+    );
+  animation: nebula-drift 40s ease-in-out infinite alternate;
+}
+
+@keyframes nebula-drift {
+  from {
+    transform: translate(0, 0) scale(1);
+  }
+  to {
+    transform: translate(-3%, 2%) scale(1.08);
+  }
+}
+
+/* Fondo de estrellas */
+.stars-bg {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 0;
+  opacity: 0.7;
+}
+
+/* Contenido principal — colapsado por defecto */
+.main-content {
+  flex: 1;
+  margin-left: var(--sidebar-collapsed); /* colapsado por defecto */
+  overflow-y: auto;
+  position: relative;
+  z-index: 1;
+  transition: margin-left 0.28s cubic-bezier(0.4, 0, 0.2, 1);
+  padding-bottom: 46px;
+
+  /* Cuando el sidebar está expandido, el AppComponent
+     debe agregar la clase .expanded al main-content.
+     Ver nota abajo. */
+  &.expanded {
+    margin-left: var(--sidebar-width);
+  }
+}
+
+/* Toast */
+.toast {
+  position: fixed;
+  top: 20px;
+  right: 20px;
+  z-index: 1000;
+  background: var(--bg-elevated);
+  border: 1px solid var(--accent-border);
+  border-left: 3px solid var(--accent);
+  border-radius: var(--radius-md);
+  padding: 14px 18px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  max-width: 380px;
+  animation: slide-in 0.3s ease;
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.5);
+
+  .toast-icon {
+    color: var(--accent-bright);
+    font-size: 1.2rem;
+    flex-shrink: 0;
+  }
+
+  .toast-text {
+    font-family: var(--font-ui);
+    font-size: 0.92rem;
+    color: var(--text-primary);
+    line-height: 1.5;
+  }
+}
+
+@keyframes slide-in {
+  from {
+    opacity: 0;
+    transform: translateX(24px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+/* Barra de estado inferior */
+.status-bar {
+  position: fixed;
+  bottom: 0;
+  left: var(--sidebar-collapsed);
+  right: 0;
+  height: 42px;
+  background: rgba(7, 7, 14, 0.92);
+  border-top: 1px solid var(--accent-border);
+  backdrop-filter: blur(12px);
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  padding: 0 20px;
+  z-index: 100;
+  transition: left 0.28s cubic-bezier(0.4, 0, 0.2, 1);
+
+  &.expanded {
+    left: var(--sidebar-width);
+  }
+}
+
+.status-item {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-family: var(--font-ui);
+  font-size: 0.9rem;
+  color: var(--text-dim);
+
+  .dot {
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    background: #333;
+    transition: background 0.3s;
+  }
+
+  &.connected {
+    color: var(--success);
+    .dot {
+      background: var(--success);
+      box-shadow: 0 0 6px var(--success);
+    }
+  }
+}
+
+.wake-btn {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  background: none;
+  border: 1px solid var(--accent-border);
+  border-radius: 20px;
+  padding: 4px 14px;
+  cursor: pointer;
+  color: var(--text-secondary);
+  font-family: var(--font-ui);
+  font-size: 0.9rem;
+  transition: all 0.2s;
+
+  &:hover {
+    border-color: var(--accent);
+    color: var(--text-primary);
+  }
+
+  &.active {
+    border-color: var(--success);
+    background: var(--success-dim);
+    color: var(--success);
+
+    .wake-icon {
+      animation: pulse-mic 1.5s infinite;
+    }
+  }
+}
+
+/* Modo activo */
+.mode-chip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 6px 3px 12px;
+  border-radius: 20px;
+  border: 1px solid rgba(91, 159, 212, 0.45);
+  background: linear-gradient(
+    135deg,
+    rgba(91, 159, 212, 0.22),
+    rgba(91, 159, 212, 0.08)
+  );
+  font-family: var(--font-ui);
+  font-size: 0.9rem;
+  color: var(--text-primary);
+  box-shadow: 0 0 14px var(--accent-glow);
+
+  &.fase-descanso,
+  &.fase-descanso_largo {
+    border-color: rgba(78, 202, 139, 0.5);
+    background: linear-gradient(
+      135deg,
+      rgba(78, 202, 139, 0.22),
+      rgba(78, 202, 139, 0.06)
+    );
+    box-shadow: 0 0 14px rgba(78, 202, 139, 0.25);
+    .mode-clock {
+      color: var(--success);
+    }
+  }
+
+  .mode-name {
+    font-weight: 600;
+  }
+  .mode-phase {
+    color: var(--text-secondary);
+  }
+  .mode-clock {
+    font-family: var(--font-display);
+    font-size: 0.85rem;
+    letter-spacing: 0.06em;
+    color: var(--accent-bright);
+    min-width: 46px;
+    text-align: right;
+  }
+
+  .mode-btn {
+    border: 1px solid rgba(255, 255, 255, 0.15);
+    background: rgba(255, 255, 255, 0.06);
+    color: var(--text-primary);
+    border-radius: 14px;
+    padding: 2px 10px;
+    font-size: 0.8rem;
+    cursor: pointer;
+    transition: all 0.2s ease;
+
+    &:hover {
+      border-color: var(--danger);
+      color: var(--danger);
+    }
+    &.keep:hover {
+      border-color: var(--success);
+      color: var(--success);
+    }
+    &.stop {
+      border-color: rgba(224, 90, 90, 0.5);
+      color: var(--danger);
+    }
+  }
+}
+
+@keyframes pulse-mic {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.4;
+  }
+}
+
+.voice-indicator {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--font-ui);
+  font-size: 0.9rem;
+
+  &.listening {
+    color: var(--success);
+    .pulse {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      background: var(--success);
+      animation: pulse-anim 0.8s infinite;
+    }
+  }
+
+  &.speaking {
+    color: var(--accent-bright);
+    .wave {
+      display: inline-flex;
+      gap: 2px;
+      align-items: flex-end;
+      height: 12px;
+
+      &::before,
+      &::after {
+        content: "";
+        display: block;
+        width: 2px;
+        background: var(--accent-bright);
+        animation: wave-bar 0.5s infinite alternate;
+      }
+      &::before {
+        height: 60%;
+        animation-delay: 0.2s;
+      }
+      &::after {
+        height: 100%;
+      }
+    }
+  }
+}
+
+@keyframes pulse-anim {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+  50% {
+    transform: scale(1.5);
+    opacity: 0.5;
+  }
+}
+
+@keyframes wave-bar {
+  from {
+    transform: scaleY(0.6);
+  }
+  to {
+    transform: scaleY(1.2);
+  }
+}

@@ -1,0 +1,9 @@
+[Unit]
+Description=Copia de seguridad diaria (3:30 a. m.)
+
+[Timer]
+OnCalendar=*-*-* 03:30:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

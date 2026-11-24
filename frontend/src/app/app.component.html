@@ -1,0 +1,64 @@
+<div class="app-shell">
+  <canvas id="stars-canvas" class="stars-bg"></canvas>
+
+  <app-sidebar (sidebarToggled)="onSidebarToggle($event)"></app-sidebar>
+
+  <main class="main-content" [class.expanded]="sidebarOpen()">
+    <router-outlet></router-outlet>
+  </main>
+
+  @if (toast()) {
+    <div class="toast">
+      <span class="toast-icon">◈</span>
+      <span class="toast-text">{{ toast() }}</span>
+    </div>
+  }
+
+  <div class="status-bar" [class.expanded]="sidebarOpen()">
+    <div class="status-item" [class.connected]="wsConnected">
+      <span class="dot"></span>
+      <span>{{ wsConnected ? "Backend online" : "Reconectando…" }}</span>
+    </div>
+
+    @if (modes.state().activo) {
+      <div class="mode-chip" [class]="'fase-' + modes.state().fase">
+        <span class="mode-icon">{{ modes.state().icono }}</span>
+        <span class="mode-name">{{ modes.state().nombre }}</span>
+        @if (modes.faseLabel()) {
+          <span class="mode-phase">{{ modes.faseLabel() }}</span>
+        }
+        <span class="mode-clock">{{ modes.clock() }}</span>
+        @if (modes.state().esperando_confirmacion) {
+          <button class="mode-btn keep" (click)="keepMode()">Sigo</button>
+          <button class="mode-btn stop" (click)="confirmStopMode()">
+            Sí, terminar
+          </button>
+        } @else {
+          <button class="mode-btn" (click)="stopMode()" title="Terminar modo">
+            ■
+          </button>
+        }
+      </div>
+    }
+
+    <button
+      class="wake-btn"
+      [class.active]="wakeActive()"
+      (click)="toggleWakeWord()"
+    >
+      <span class="wake-icon">{{ wakeActive() ? "🎙️" : "🎤" }}</span>
+      <span>{{ wakeActive() ? "Wake ON" : "Wake OFF" }}</span>
+    </button>
+
+    @if (voice.state() === "listening") {
+      <div class="voice-indicator listening">
+        <span class="pulse"></span>Escuchando…
+      </div>
+    }
+    @if (voice.state() === "speaking") {
+      <div class="voice-indicator speaking">
+        <span class="wave"></span>Hablando…
+      </div>
+    }
+  </div>
+</div>

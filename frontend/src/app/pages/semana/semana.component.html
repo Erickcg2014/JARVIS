@@ -1,0 +1,220 @@
+<div class="semana">
+  @if (mensaje()) {
+    <div class="flash">{{ mensaje() }}</div>
+  }
+
+  <header class="head">
+    <h2 class="page-title">Semana</h2>
+    <div class="nav-semana">
+      <button
+        class="btn-icono"
+        (click)="cambiarSemana(-1)"
+        title="Semana anterior"
+      >
+        ‹
+      </button>
+      <span class="rango">{{ rango() }}</span>
+      <button
+        class="btn-icono"
+        (click)="cambiarSemana(1)"
+        title="Semana siguiente"
+      >
+        ›
+      </button>
+    </div>
+    <button class="btn-sec" (click)="armar()" [disabled]="armando()">
+      {{ armando() ? "Armando…" : "↻ Rehacer plan" }}
+    </button>
+  </header>
+
+  @if (cargando()) {
+    <p class="cargando">Cargando su semana…</p>
+  } @else {
+    <!-- Verificación de hoy -->
+    @if (checklist(); as c) {
+      <section class="tarjeta verificacion">
+        <div class="sec-head">
+          <h3>✅ Verificación de hoy</h3>
+          @if (c.completo) {
+            <span class="chip ok">Completa</span>
+          }
+        </div>
+        @if (!c.items.length) {
+          <p class="tenue">Hoy no hay nada por verificar.</p>
+        }
+        <ul class="items">
+          @for (i of c.items; track i.id) {
+            <li
+              [class.hecho]="i.verificado === 'si'"
+              [class.fallo]="i.verificado === 'no'"
+            >
+              <span class="emoji">{{ i.emoji }}</span>
+              <span class="nombre"
+                >{{ i.titulo }} <small>{{ i.hora }}</small></span
+              >
+              <div class="botones">
+                <button
+                  [class.activo]="i.verificado === 'si'"
+                  (click)="verificar(i, 'si')"
+                  title="Hecho"
+                >
+                  ✅
+                </button>
+                <button
+                  [class.activo]="i.verificado === 'parcial'"
+                  (click)="verificar(i, 'parcial')"
+                  title="A medias"
+                >
+                  ½
+                </button>
+                <button
+                  [class.activo]="i.verificado === 'no'"
+                  (click)="verificar(i, 'no')"
+                  title="No"
+                >
+                  ❌
+                </button>
+              </div>
+            </li>
+          }
+        </ul>
+      </section>
+    }
+
+    @if (resumen(); as r) {
+      <!-- Puntaje, logros y mensajes -->
+      <section class="resumen">
+        <div class="ring" [style.--p]="r.puntaje">
+          <strong>{{ r.puntaje }}%</strong>
+          <span>cumplido</span>
+        </div>
+        <div class="textos">
+          @if (r.sin_verificar) {
+            <p class="aviso">
+              ⬜ {{ r.sin_verificar }} sin verificar: sin datos no puedo ajustar
+              bien su plan.
+            </p>
+          }
+          @for (l of r.logros; track l) {
+            <p class="logro">{{ l }}</p>
+          }
+          @for (m of r.mensajes; track m) {
+            <p class="mensaje">{{ m }}</p>
+          }
+          @if (r.analisis) {
+            <p class="analisis">🧠 {{ r.analisis }}</p>
+          }
+        </div>
+      </section>
+
+      <!-- Cuadrícula -->
+      <section class="tarjeta">
+        <div class="sec-head"><h3>📊 Cumplimiento por día</h3></div>
+        <div class="grid">
+          <div class="fila cabecera">
+            <span class="act"></span>
+            @for (d of dias; track d) {
+              <span class="dia">{{ d }}</span>
+            }
+            <span class="pct">%</span>
+          </div>
+          @for (f of r.grid; track f.clave) {
+            <div class="fila">
+              <span class="act">{{ f.emoji }} {{ f.titulo }}</span>
+              @for (e of f.dias; track $index) {
+                <span [class]="claseCelda(e)">{{ icono(e) }}</span>
+              }
+              <span class="pct" [class]="clasePct(f.pct)">{{ f.pct }}%</span>
+            </div>
+          }
+        </div>
+      </section>
+
+      <div class="dos">
+        <!-- Despertares -->
+        <section class="tarjeta">
+          <div class="sec-head"><h3>⏰ Despertares</h3></div>
+          <ul class="despertares">
+            @for (d of r.despertares; track d.fecha) {
+              <li [class]="claseDespertar(d.meta, d.real)">
+                <span>{{ fechaCorta(d.fecha) }}</span>
+                <span>meta {{ d.meta }}</span>
+                <span>{{ d.real || "—" }}</span>
+                <span class="dif">{{ diferencia(d.meta, d.real) }}</span>
+              </li>
+            }
+          </ul>
+        </section>
+
+        <!-- Niveles -->
+        <section class="tarjeta">
+          <div class="sec-head"><h3>📈 Niveles actuales</h3></div>
+          <p class="tenue">
+            Suben tras 2 semanas ≥85 % y bajan tras 2 semanas &lt;50 %.
+          </p>
+          <ul class="niveles">
+            @for (n of nivelesLista(); track n.k) {
+              <li>
+                <span>{{ n.k }}</span
+                ><strong>{{ n.v }}</strong>
+              </li>
+            }
+          </ul>
+        </section>
+      </div>
+    }
+
+    <!-- Plan de la semana -->
+    <section class="tarjeta">
+      <div class="sec-head"><h3>🗓️ Plan de la semana</h3></div>
+      <div class="plan">
+        @for (grupo of porDia(); track $index) {
+          <div class="col">
+            <h4>{{ dias[$index] }}</h4>
+            @for (b of grupo; track b.id) {
+              <div
+                class="bloque"
+                [class.hecho]="b.verificado === 'si'"
+                [class.fallo]="b.verificado === 'no'"
+                [class.ahora]="esAhora(b)"
+              >
+                <span class="hora">{{ b.hora }}</span>
+                <span>{{ b.emoji }} {{ b.titulo }}</span>
+              </div>
+            }
+          </div>
+        }
+      </div>
+    </section>
+
+    <!-- Vacaciones y descansos -->
+    <section class="tarjeta">
+      <div class="sec-head"><h3>🏖️ Vacaciones y descansos</h3></div>
+      <p class="tenue">
+        Vacaciones: sin trabajo, los objetivos siguen (gimnasio también en la
+        mañana). Descanso: solo lo esencial. Los festivos de Colombia se toman
+        como fin de semana.
+      </p>
+      <ul class="periodos">
+        @for (p of periodos(); track p.desde) {
+          <li>
+            <span class="chip">{{ p.tipo }}</span>
+            <span>{{ p.desde }} → {{ p.hasta }}</span>
+            <button class="btn-icono" (click)="quitarPeriodo(p)" title="Quitar">
+              ✕
+            </button>
+          </li>
+        }
+      </ul>
+      <div class="form-periodo">
+        <input type="date" [(ngModel)]="nuevoPeriodo.desde" />
+        <input type="date" [(ngModel)]="nuevoPeriodo.hasta" />
+        <select [(ngModel)]="nuevoPeriodo.tipo">
+          <option value="vacaciones">Vacaciones</option>
+          <option value="descanso">Descanso</option>
+        </select>
+        <button class="btn-sec" (click)="agregarPeriodo()">Agregar</button>
+      </div>
+    </section>
+  }
+</div>

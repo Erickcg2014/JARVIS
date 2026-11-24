@@ -1,0 +1,113 @@
+<div class="page-container">
+  <h2 class="page-title">✓ Tareas</h2>
+
+  <!-- Filtros -->
+  <div class="filters">
+    <button
+      class="filter-btn"
+      [class.active]="showing() === 'all'"
+      (click)="showing.set('all')"
+    >
+      Todas <span class="badge">{{ counts.all }}</span>
+    </button>
+    <button
+      class="filter-btn"
+      [class.active]="showing() === 'pendiente'"
+      (click)="showing.set('pendiente')"
+    >
+      Pendiente <span class="badge">{{ counts.pendiente }}</span>
+    </button>
+    <button
+      class="filter-btn"
+      [class.active]="showing() === 'en_progreso'"
+      (click)="showing.set('en_progreso')"
+    >
+      En progreso <span class="badge">{{ counts.en_progreso }}</span>
+    </button>
+    <button
+      class="filter-btn"
+      [class.active]="showing() === 'hecho'"
+      (click)="showing.set('hecho')"
+    >
+      Hecho <span class="badge">{{ counts.hecho }}</span>
+    </button>
+    <button class="btn" style="margin-left: auto" (click)="toggleForm()">
+      {{ showForm() ? "✕ Cancelar" : "+ Nueva tarea" }}
+    </button>
+  </div>
+
+  <!-- Formulario nueva tarea -->
+  <div class="card form-card" *ngIf="showForm()">
+    <div class="form-row">
+      <input [(ngModel)]="newTask.titulo" placeholder="Título de la tarea *" />
+    </div>
+    <div class="form-row">
+      <input
+        [(ngModel)]="newTask.descripcion"
+        placeholder="Descripción (opcional)"
+      />
+    </div>
+    <div class="form-row-inline">
+      <select [(ngModel)]="newTask.prioridad" class="select">
+        <option value="alta">🔴 Alta</option>
+        <option value="media">🟡 Media</option>
+        <option value="baja">🟢 Baja</option>
+      </select>
+      <input
+        [(ngModel)]="newTask.fecha_limite"
+        type="date"
+        class="date-input"
+      />
+      <button class="btn" (click)="create()">Guardar</button>
+    </div>
+  </div>
+
+  <!-- Lista -->
+  <div class="task-list" *ngIf="!loading()">
+    <div class="task-card card" *ngFor="let task of filtered">
+      <div class="task-header">
+        <span class="prio-dot" [class]="prioridadClass(task.prioridad)"></span>
+        <span class="task-title" [class.done]="task.estado === 'hecho'">{{
+          task.titulo
+        }}</span>
+        <span class="task-estado" [class]="task.estado">{{ task.estado }}</span>
+      </div>
+      <p class="task-desc" *ngIf="task.descripcion">{{ task.descripcion }}</p>
+      <div class="task-footer">
+        <span class="fecha" *ngIf="task.fecha_limite"
+          >📅 {{ task.fecha_limite | date: "dd MMM" }}</span
+        >
+        <div class="actions">
+          <button
+            class="action-btn"
+            *ngIf="task.estado !== 'en_progreso'"
+            (click)="updateEstado(task.id, 'en_progreso')"
+            title="Marcar en progreso"
+          >
+            ▶
+          </button>
+          <button
+            class="action-btn done-btn"
+            *ngIf="task.estado !== 'hecho'"
+            (click)="updateEstado(task.id, 'hecho')"
+            title="Marcar como hecho"
+          >
+            ✓
+          </button>
+          <button
+            class="action-btn del-btn"
+            (click)="delete(task.id)"
+            title="Eliminar"
+          >
+            ✕
+          </button>
+        </div>
+      </div>
+    </div>
+    <div class="empty" *ngIf="filtered.length === 0">
+      No hay tareas en esta categoría.
+    </div>
+  </div>
+
+  <div class="loading" *ngIf="loading()">Cargando...</div>
+</div>

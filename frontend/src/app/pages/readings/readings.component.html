@@ -1,0 +1,188 @@
+<div class="page-container lecturas">
+  <h2 class="page-title">✦ Lecturas</h2>
+
+  @if (mensaje()) {
+    <div class="flash">{{ mensaje() }}</div>
+  }
+
+  <!-- ── Lectura de hoy ── -->
+  @if (cargando() && !hoy()) {
+    <div class="loading">Preparando la lectura de hoy…</div>
+  }
+  @if (hoy(); as h) {
+    <section class="hoy" [class.leida]="h.leida">
+      <div class="hoy-top">
+        <span class="chip"
+          >{{ h.lectura.tema_icono }} {{ h.lectura.tema_nombre }}</span
+        >
+        @if (h.motivo) {
+          <span class="motivo">{{ h.motivo }}</span>
+        }
+        @if (h.leida) {
+          <span class="ok">✓ Leída</span>
+        }
+      </div>
+
+      <h3 class="titulo">{{ h.lectura.titulo }}</h3>
+      <p class="ref">{{ h.lectura.referencia_larga }}</p>
+      <p class="clave">
+        Versículos clave: <strong>{{ h.lectura.clave.join(" · ") }}</strong>
+      </p>
+      <p class="idea">{{ h.lectura.idea }}</p>
+
+      @if (h.reflexion) {
+        <div class="reflexion">{{ h.reflexion }}</div>
+      }
+
+      <p class="nota">
+        Léela en tu Biblia (Martín Nieto) o en línea en la Biblia oficial de la
+        Conferencia Episcopal Española.
+      </p>
+
+      <div class="acciones">
+        @if (h.lectura.url) {
+          <a class="btn" [href]="h.lectura.url" target="_blank" rel="noopener"
+            >📖 Leer el pasaje</a
+          >
+        }
+        <button
+          class="btn btn-secondary"
+          (click)="marcarLeida()"
+          [disabled]="h.leida"
+        >
+          ✅ La leí
+        </button>
+        <button class="btn btn-ghost" (click)="favorita()">
+          {{ h.lectura.favorita ? "★ Favorita" : "☆ Favorita" }}
+        </button>
+        <button class="btn btn-ghost" (click)="otra()" [disabled]="cargando()">
+          🔄 Otra lectura
+        </button>
+      </div>
+    </section>
+
+    @if (h.evangelio) {
+      <section class="evangelio">
+        <span class="ev-ico">✝️</span>
+        <div>
+          <span class="ev-lbl">Evangelio del día</span>
+          <span class="ev-ref">{{ h.evangelio.texto }}</span>
+        </div>
+        @if (h.evangelio.url) {
+          <a
+            class="btn btn-secondary"
+            [href]="h.evangelio.url"
+            target="_blank"
+            rel="noopener"
+            >Leer</a
+          >
+        }
+      </section>
+    }
+  }
+
+  <!-- ── Lectura para un momento ── -->
+  <section>
+    <h3 class="sec">🕊️ Una lectura para este momento</h3>
+    <div class="buscar">
+      <input
+        placeholder="¿Cómo te sientes o qué necesitas? (ej. estoy con rabia, tengo pereza…)"
+        [(ngModel)]="situacion"
+        (keydown.enter)="sugerir()"
+      />
+      <button class="btn" (click)="sugerir()">Buscar</button>
+    </div>
+    <div class="atajos">
+      @for (a of atajos; track a) {
+        <button class="atajo" (click)="sugerir(a)">{{ a }}</button>
+      }
+    </div>
+    @if (sugerida(); as s) {
+      <div class="card sugerida">
+        <span class="chip">{{ s.tema_icono }} {{ s.tema_nombre }}</span>
+        <h4>{{ s.titulo }}</h4>
+        <p class="ref">
+          {{ s.referencia_larga }} · clave: {{ s.clave.join(" · ") }}
+        </p>
+        <p class="idea">{{ s.idea }}</p>
+        <div class="acciones">
+          @if (s.url) {
+            <a class="btn" [href]="s.url" target="_blank" rel="noopener"
+              >📖 Leer</a
+            >
+          }
+          <button class="btn btn-ghost" (click)="favorita(s)">☆ Guardar</button>
+        </div>
+      </div>
+    }
+  </section>
+
+  <!-- ── Catálogo por temas ── -->
+  <section>
+    <h3 class="sec">📚 Catálogo por temas</h3>
+    <div class="tabs">
+      @for (k of temaKeys(); track k) {
+        <button
+          class="tab"
+          [class.on]="temaActivo() === k"
+          (click)="elegirTema(k)"
+        >
+          {{ temas()[k].icono }} {{ temas()[k].nombre }}
+        </button>
+      }
+    </div>
+    <div class="lista">
+      @for (l of delTema(); track l.id) {
+        <div class="item">
+          <div class="item-txt">
+            <span class="item-tit">{{ l.titulo }}</span>
+            <span class="item-ref">{{ l.referencia_larga }}</span>
+            <span class="item-idea">{{ l.idea }}</span>
+          </div>
+          <div class="item-acc">
+            @if (l.url) {
+              <a [href]="l.url" target="_blank" rel="noopener" title="Leer"
+                >📖</a
+              >
+            }
+            <button
+              (click)="favorita(l)"
+              [title]="l.favorita ? 'Quitar de favoritas' : 'Guardar'"
+            >
+              {{ l.favorita ? "★" : "☆" }}
+            </button>
+          </div>
+        </div>
+      }
+    </div>
+  </section>
+
+  <!-- ── Favoritas e historial ── -->
+  <section class="dos">
+    <div>
+      <h3 class="sec">⭐ Favoritas</h3>
+      @if (!favoritas().length) {
+        <p class="vacio">Aún no guardas lecturas.</p>
+      }
+      @for (l of favoritas(); track l.id) {
+        <a class="mini" [href]="l.url" target="_blank" rel="noopener"
+          >{{ l.tema_icono }} {{ l.titulo }}
+          <small>{{ l.referencia }}</small></a
+        >
+      }
+    </div>
+    <div>
+      <h3 class="sec">🗓️ Últimos días</h3>
+      @if (!historial().length) {
+        <p class="vacio">Tu historial aparecerá aquí.</p>
+      }
+      @for (l of historial(); track l.fecha) {
+        <div class="mini">
+          <span class="h-fecha">{{ fechaCorta(l.fecha) }}</span>
+          {{ l.leida ? "✅" : "⏳" }} {{ l.titulo }}
+          <small>{{ l.referencia }}</small>
+        </div>
+      }
+    </div>
+  </section>
+</div>

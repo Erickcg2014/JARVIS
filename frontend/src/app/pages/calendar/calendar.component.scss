@@ -1,0 +1,120 @@
+.date-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 20px;
+  flex-wrap: wrap;
+}
+
+.date-picker {
+  background: var(--bg-elevated);
+  border: 1px solid var(--accent-border);
+  border-radius: 8px;
+  color: var(--text-primary);
+  font-family: var(--font-body);
+  font-size: 0.9rem;
+  padding: 8px 12px;
+  outline: none;
+  width: auto;
+  &:focus {
+    border-color: var(--accent);
+  }
+}
+
+.fecha-display {
+  font-size: 0.88rem;
+  color: var(--text-secondary);
+  text-transform: capitalize;
+}
+
+.form-card {
+  margin-bottom: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.form-row input {
+  width: 100%;
+}
+.form-row-inline {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.date-input,
+.duration-input {
+  background: var(--bg-elevated);
+  border: 1px solid var(--accent-border);
+  border-radius: 8px;
+  color: var(--text-primary);
+  font-family: var(--font-body);
+  font-size: 0.9rem;
+  padding: 8px 12px;
+  outline: none;
+  width: auto;
+  &:focus {
+    border-color: var(--accent);
+  }
+}
+.duration-input {
+  width: 140px;
+}
+
+.events-area {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.event-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 16px;
+  padding: 16px 20px;
+}
+
+.event-time {
+  flex-shrink: 0;
+  min-width: 80px;
+}
+
+.time-badge {
+  font-family: var(--font-display);
+  font-size: 0.75rem;
+  color: var(--accent);
+  letter-spacing: 0.05em;
+}
+
+.all-day {
+  font-size: 0.72rem;
+  color: var(--text-secondary);
+  background: var(--accent-dim);
+  border: 1px solid var(--accent-border);
+  border-radius: 10px;
+  padding: 2px 8px;
+  letter-spacing: 0.05em;
+}
+
+.event-body {
+  flex: 1;
+}
+
+.event-title {
+  font-size: 0.95rem;
+  font-weight: 500;
+  margin-bottom: 4px;
+}
+
+.event-desc {
+  font-size: 0.82rem;
+  color: var(--text-secondary);
+  line-height: 1.5;
+}
+
+.empty,
+.loading {
+  text-align: center;
+  color: var(--text-secondary);
+  font-size: 0.88rem;
+  padding: 40px 0;
+}

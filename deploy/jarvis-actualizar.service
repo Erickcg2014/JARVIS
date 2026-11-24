@@ -1,0 +1,9 @@
+[Unit]
+Description=Jarvis: aplica los cambios de la rama main
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=ubuntu
+WorkingDirectory=/opt/jarvis/app
+ExecStart=/bin/bash /opt/jarvis/app/deploy/desplegar.sh

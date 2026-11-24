@@ -1,0 +1,31 @@
+# /etc/caddy/Caddyfile — HTTPS automático (Let's Encrypt) para Jarvis
+{DOMINIO} {
+	encode zstd gzip
+
+	# API y WebSockets (/api/chat, /api/ws, /api/agente…) → backend en el mismo servidor
+	handle_path /api/* {
+		reverse_proxy 127.0.0.1:8000
+	}
+
+	# La app (PWA): cualquier ruta que no sea un archivo vuelve a index.html
+	handle {
+		root * /var/www/jarvis
+		try_files {path} /index.html
+		file_server
+		@sinCache path /index.html /ngsw.json /ngsw-worker.js /manifest.webmanifest
+		header @sinCache Cache-Control "no-cache"
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "same-origin"
+		-Server
+	}
+	log {
+		output file /var/log/caddy/jarvis.log {
+			roll_size 10mb
+			roll_keep 5
+		}
+	}
+}

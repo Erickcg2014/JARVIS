@@ -1,0 +1,226 @@
+"""
+backend/services/gcal.py — Google Calendar para el horario (Fase 12)
+
+Usa las credenciales que ya tienes en JARVIS/credentials/ (google_credentials.json y google_token.json).
+
+- Lee cuándo estás OCUPADO en el calendario del trabajo (compartido como «disponible/ocupado»)
+  con la consulta free/busy: no necesita ver los detalles de las reuniones.
+- Escribe los bloques del horario en un calendario aparte llamado «Jarvis» en tu cuenta personal
+  (si el permiso no alcanza para crearlo, los pone en tu calendario principal con el prefijo ◆).
+
+Todo es síncrono (librería de Google): desde código async llámalo con asyncio.to_thread.
+"""
+import json
+import os
+from datetime import date, datetime, timedelta
+from pathlib import Path
+
+from . import productividad_db as pdb
+
+RAIZ = Path(__file__).resolve().parents[2]
+CARPETA = RAIZ / "credentials"
+TOKEN = CARPETA / "google_token.json"
+CLIENTE = CARPETA / "google_credentials.json"
+ALCANCE_COMPLETO = "https://www.googleapis.com/auth/calendar"
+NOMBRE_CALENDARIO = "Jarvis"
+DOMINIO_TRABAJO = os.getenv("DOMINIO_TRABAJO", "gbalatam.com")
+
+_servicio_cache = None
+ultimo_error = ""
+
+
+class SinCalendario(Exception):
+    pass
+
+
+def _servicio():
+    """Cliente de la API. Refresca el token si venció y lo guarda."""
+    global _servicio_cache, ultimo_error
+    if _servicio_cache:
+        return _servicio_cache
+    try:
+        from google.auth.transport.requests import Request
+        from google.oauth2.credentials import Credentials
+        from googleapiclient.discovery import build
+    except ImportError:
+        ultimo_error = "Faltan librerías: pip install google-api-python-client google-auth-oauthlib"
+        raise SinCalendario(ultimo_error)
+    if not TOKEN.exists():
+        ultimo_error = f"No encontré {TOKEN}"
+        raise SinCalendario(ultimo_error)
+    from google.auth.exceptions import RefreshError
+    creds = Credentials.from_authorized_user_file(str(TOKEN))
+    if not creds.valid and creds.refresh_token:
+        try:
+            creds.refresh(Request())
+        except RefreshError:
+            ultimo_error = ("El permiso de Google venció (invalid_grant). Ejecute: "
+                            "python backend/pruebas/google_calendario.py --reautorizar")
+            raise SinCalendario(ultimo_error)
+        TOKEN.write_text(creds.to_json(), encoding="utf-8")
+    _servicio_cache = build("calendar", "v3", credentials=creds, cache_discovery=False)
+    return _servicio_cache
+
+
+def alcances() -> list[str]:
+    try:
+        return json.loads(TOKEN.read_text(encoding="utf-8")).get("scopes", [])
+    except Exception:
+        return []
+
+
+def disponible() -> bool:
+    try:
+        _servicio()
+        return True
+    except Exception:
+        return False
+
+
+def info() -> dict:
+    """Cuenta conectada, permisos y calendarios visibles (para diagnosticar)."""
+    s = _servicio()
+    cals = s.calendarList().list().execute().get("items", [])
+    principal = next((c for c in cals if c.get("primary")), {})
+    return {
+        "cuenta": principal.get("id"),
+        "alcances": alcances(),
+        "puede_crear_calendarios": ALCANCE_COMPLETO in alcances(),
+        "calendarios": [{"id": c["id"], "nombre": c.get("summary"), "acceso": c.get("accessRole")} for c in cals],
+        "trabajo": calendarios_trabajo(cals),
+    }
+
+
+# ════════════════════════════════════════════════════════════
+#  Ocupado (trabajo y calendario personal)
+# ════════════════════════════════════════════════════════════
+
+def calendarios_trabajo(cals: list | None = None) -> list[str]:
+    fijos = pdb.ajuste("calendarios_ocupado")
+    if fijos:
+        return fijos
+    cals = cals if cals is not None else _servicio().calendarList().list().execute().get("items", [])
+    return [c["id"] for c in cals
+            if c["id"].endswith("@" + DOMINIO_TRABAJO) or c.get("accessRole") == "freeBusyReader"]
+
+
+def ocupado(desde: datetime, hasta: datetime) -> list[tuple[datetime, datetime]]:
+    """Intervalos ocupados (reuniones del trabajo y eventos personales que no sean de Jarvis)."""
+    s = _servicio()
+    ids = list(calendarios_trabajo())
+    if calendario_jarvis() != "primary":
+        ids.append("primary")                  # tus citas personales también cuentan
+    if not ids:
+        return []
+    r = s.freebusy().query(body={
+        "timeMin": desde.isoformat(), "timeMax": hasta.isoformat(),
+        "timeZone": "America/Bogota", "items": [{"id": i} for i in ids],
+    }).execute()
+    res = []
+    for cal in r.get("calendars", {}).values():
+        for b in cal.get("busy", []):
+            ini = datetime.fromisoformat(b["start"].replace("Z", "+00:00")).astimezone(pdb.TZ)
+            fin = datetime.fromisoformat(b["end"].replace("Z", "+00:00")).astimezone(pdb.TZ)
+            res.append((ini, fin))
+    return _unir(sorted(res))
+
+
+def _unir(intervalos: list[tuple[datetime, datetime]]) -> list[tuple[datetime, datetime]]:
+    res = []
+    for a, b in intervalos:
+        if res and a <= res[-1][1]:
+            res[-1] = (res[-1][0], max(res[-1][1], b))
+        else:
+            res.append((a, b))
+    return res
+
+
+# ════════════════════════════════════════════════════════════
+#  Calendario «Jarvis» y sus eventos
+# ════════════════════════════════════════════════════════════
+
+def calendario_jarvis() -> str:
+    cid = pdb.ajuste("gcal_calendario_jarvis")
+    if cid:
+        return cid
+    s = _servicio()
+    for c in s.calendarList().list().execute().get("items", []):
+        if c.get("summary") == NOMBRE_CALENDARIO and c.get("accessRole") == "owner":
+            pdb.guardar_ajuste("gcal_calendario_jarvis", c["id"])
+            return c["id"]
+    try:
+        nuevo = s.calendars().insert(body={"summary": NOMBRE_CALENDARIO, "timeZone": "America/Bogota",
+                                           "description": "Horario automático de Jarvis"}).execute()
+        cid = nuevo["id"]
+        print("📅 Creé el calendario «Jarvis» en tu cuenta de Google")
+    except Exception as e:
+        print(f"⚠️ No pude crear el calendario «Jarvis» ({e}). Uso tu calendario principal. "
+              "Para tener uno aparte: python backend/pruebas/google_calendario.py --reautorizar")
+        cid = "primary"
+    pdb.guardar_ajuste("gcal_calendario_jarvis", cid)
+    return cid
+
+
+COLOR = {"ejercicio": "10", "estudio": "9", "fe": "5", "hogar": "6", "salud": "2", "familia": "4",
+         "crecimiento": "3", "sistema": "8", "finanzas": "11"}      # verde, azul, amarillo, naranja, salvia, rosa, morado, gris
+
+
+def _cuerpo(bd: dict) -> dict:
+    ini = datetime.combine(date.fromisoformat(bd["fecha"]), datetime.strptime(bd["hora"], "%H:%M").time(), tzinfo=pdb.TZ)
+    fin = ini + timedelta(minutes=max(bd["duracion"], 10))
+    prefijo = {"si": "✅ ", "parcial": "🟡 ", "no": "✖️ "}.get(bd.get("verificado") or "", "")
+    if calendario_jarvis() == "primary":
+        prefijo = "◆ " + prefijo
+    cuerpo = {
+        "summary": f"{prefijo}{bd.get('emoji') or ''} {bd['titulo']}".replace("  ", " ").strip(),
+        "start": {"dateTime": ini.isoformat(), "timeZone": "America/Bogota"},
+        "end": {"dateTime": fin.isoformat(), "timeZone": "America/Bogota"},
+        "description": bd.get("minima") and f"Versión mínima: {bd['minima']}" or "",
+        "reminders": {"useDefault": False, "overrides": [{"method": "popup", "minutes": 5}]},
+        "extendedProperties": {"private": {"jarvis_bd": str(bd["id"])}},
+        "transparency": "transparent",          # no te marca como «ocupado» para otros
+    }
+    if bd.get("color") in COLOR:
+        cuerpo["colorId"] = COLOR[bd["color"]]
+    return cuerpo
+
+
+def guardar_evento(bd: dict) -> str | None:
+    """Crea o actualiza el evento de un bloque. Devuelve el id del evento."""
+    s, cid = _servicio(), calendario_jarvis()
+    if bd.get("evento_id"):
+        try:
+            s.events().patch(calendarId=cid, eventId=bd["evento_id"], body=_cuerpo(bd)).execute()
+            return bd["evento_id"]
+        except Exception:
+            pass                                # lo borraron a mano: se crea de nuevo
+    return s.events().insert(calendarId=cid, body=_cuerpo(bd)).execute()["id"]
+
+
+def borrar_evento(evento_id: str):
+    try:
+        _servicio().events().delete(calendarId=calendario_jarvis(), eventId=evento_id).execute()
+    except Exception:
+        pass
+
+
+def guardar_evento_simple(evento_id: str | None, titulo: str, inicio: datetime, minutos: int,
+                          descripcion: str = "", color: str = "", avisos_min: tuple = (0,)) -> str:
+    """Evento suelto en el calendario «Jarvis» (p. ej. fechas de pago). Crea o actualiza."""
+    s, cid = _servicio(), calendario_jarvis()
+    cuerpo = {
+        "summary": titulo, "description": descripcion,
+        "start": {"dateTime": inicio.isoformat(), "timeZone": "America/Bogota"},
+        "end": {"dateTime": (inicio + timedelta(minutes=minutos)).isoformat(), "timeZone": "America/Bogota"},
+        "reminders": {"useDefault": False, "overrides": [{"method": "popup", "minutes": m} for m in avisos_min]},
+        "transparency": "transparent",
+    }
+    if color in COLOR:
+        cuerpo["colorId"] = COLOR[color]
+    if evento_id:
+        try:
+            s.events().patch(calendarId=cid, eventId=evento_id, body=cuerpo).execute()
+            return evento_id
+        except Exception:
+            pass
+    return s.events().insert(calendarId=cid, body=cuerpo).execute()["id"]

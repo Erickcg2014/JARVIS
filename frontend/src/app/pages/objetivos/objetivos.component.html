@@ -1,0 +1,207 @@
+<div class="page-container objetivos">
+  <div class="head">
+    <h2 class="page-title">◆ Objetivos</h2>
+    <span class="semana">Semana {{ semana() }}</span>
+  </div>
+
+  @if (mensaje()) {
+    <div class="flash">{{ mensaje() }}</div>
+  }
+
+  @if (loading() && !objetivos().length) {
+    <div class="loading">Cargando objetivos…</div>
+  } @else {
+    <!-- Resumen -->
+    <section class="resumen">
+      <div class="ring" [style.--p]="pctGlobal()">
+        <span class="ring-num">{{ pctGlobal() }}%</span>
+        <span class="ring-lbl">de la semana</span>
+      </div>
+      <div class="resumen-txt">
+        <p class="big">
+          {{ cumplidos() }} de {{ objetivos().length }} objetivos cumplidos
+          @if (superados()) {
+            <span class="superados">· 🌟 {{ superados() }} superados</span>
+          }
+        </p>
+        @if (prioridades().length) {
+          <p class="sub">Para no atrasarte, hoy conviene:</p>
+          <div class="prios">
+            @for (p of prioridades(); track p.objetivo_id) {
+              <button
+                class="prio"
+                [class]="'e-' + p.estado"
+                (click)="empezar(p.objetivo_id)"
+                title="Empezar ahora"
+              >
+                ▶ {{ p.sugerencia }}
+              </button>
+            }
+          </div>
+        } @else {
+          <p class="sub">Vas al día con todo. ¡Excelente! 💪</p>
+        }
+      </div>
+    </section>
+
+    <!-- Horario de hoy -->
+    <section class="horario">
+      <div class="sec-head">
+        <h3>🗓️ Horario de hoy</h3>
+        <button class="btn btn-ghost" (click)="toggleBloque()">
+          + Bloque fijo
+        </button>
+      </div>
+
+      @if (showBloque()) {
+        <div class="card form-row">
+          <input
+            placeholder="Título (ej. DataCamp)"
+            [(ngModel)]="nuevoBloque.titulo"
+          />
+          <input type="time" [(ngModel)]="nuevoBloque.hora" class="w-time" />
+          <input
+            type="number"
+            min="10"
+            step="5"
+            [(ngModel)]="nuevoBloque.duracion"
+            class="w-num"
+            title="Minutos"
+          />
+          <select [(ngModel)]="nuevoBloque.objetivo_id" class="w-sel">
+            <option [ngValue]="null">Sin objetivo</option>
+            @for (o of objetivos(); track o.id) {
+              <option [ngValue]="o.id">{{ o.nombre }}</option>
+            }
+          </select>
+          <button class="btn" (click)="crearBloque()">Guardar</button>
+        </div>
+      }
+
+      @if (!bloques().length) {
+        <p class="vacio">
+          No hay bloques hoy. Pídele a Jarvis: «agrega DataCamp lunes y
+          miércoles a las 7 pm por 1 hora».
+        </p>
+      }
+      <div class="bloques">
+        @for (b of bloques(); track b.id) {
+          <div class="bloque" [class]="'b-' + b.estado">
+            <span class="b-ico">{{ bloqueIcono[b.estado] || "•" }}</span>
+            <span class="b-hora">{{ b.hora }}</span>
+            <span class="b-tit"
+              >{{ b.titulo }} <small>{{ b.duracion }} min</small></span
+            >
+            @if (b.hora !== b.hora_plan) {
+              <small class="b-plan">(planeado {{ b.hora_plan }})</small>
+            }
+            @if (activo(b)) {
+              <span class="b-acc">
+                <button (click)="accionBloque(b, 'empezar')" title="Empezar">
+                  ▶
+                </button>
+                <button
+                  (click)="accionBloque(b, 'corta')"
+                  title="Versión corta"
+                >
+                  ⚡
+                </button>
+                <button
+                  (click)="accionBloque(b, 'mover')"
+                  title="Mover al siguiente hueco"
+                >
+                  🔄
+                </button>
+              </span>
+            }
+          </div>
+        }
+      </div>
+    </section>
+
+    <!-- Objetivos -->
+    <section>
+      <div class="sec-head">
+        <h3>🎯 Tus objetivos</h3>
+        <button class="btn btn-ghost" (click)="toggleForm()">
+          + Nuevo objetivo
+        </button>
+      </div>
+
+      @if (showForm()) {
+        <div class="card form-row">
+          <input
+            placeholder="Nombre (ej. Meditar)"
+            [(ngModel)]="nuevo.nombre"
+          />
+          <select [(ngModel)]="nuevo.tipo" class="w-sel">
+            <option value="veces">Veces por semana</option>
+            <option value="horas">Horas por semana</option>
+            <option value="diario">Minutos cada día</option>
+          </select>
+          <input type="number" min="1" [(ngModel)]="nuevo.meta" class="w-num" />
+          <button class="btn" (click)="crear()">Crear</button>
+        </div>
+        <p class="tip">
+          💡 También puedes decirle a Jarvis: «crea un objetivo de meditar 10
+          minutos diarios».
+        </p>
+      }
+
+      <div class="grid">
+        @for (o of objetivos(); track o.id) {
+          <div class="obj card" [class]="claseObjetivo(o)">
+            <div class="obj-top">
+              <span class="obj-nombre">{{ o.nombre }}</span>
+              <span class="estado">{{
+                o.progreso.superado
+                  ? "🌟 Superado"
+                  : estadoTxt[o.progreso.estado]
+              }}</span>
+            </div>
+            <div class="obj-meta">
+              {{ unidad(o) }}
+              @if (o.racha_semanas > 0) {
+                <span class="racha">🔥 {{ o.racha_semanas }} sem</span>
+              }
+            </div>
+            <div class="bar">
+              <div class="fill" [style.width.%]="anchoBarra(o)"></div>
+            </div>
+            <div class="obj-bottom">
+              <span class="obj-txt">{{ o.progreso.texto }}</span>
+              <span class="obj-acc">
+                @switch (o.tipo) {
+                  @case ("veces") {
+                    <button (click)="registrar(o)">+1</button>
+                  }
+                  @case ("horas") {
+                    <button (click)="registrar(o, 0.5)">+30m</button>
+                    <button (click)="registrar(o, 1)">+1h</button>
+                  }
+                  @case ("diario") {
+                    <button (click)="registrar(o)">✓ hoy</button>
+                  }
+                }
+                <button
+                  class="ghost"
+                  (click)="deshacer(o)"
+                  title="Deshacer último registro"
+                >
+                  ↩
+                </button>
+                <button
+                  class="ghost"
+                  (click)="quitar(o)"
+                  title="Quitar objetivo"
+                >
+                  ✕
+                </button>
+              </span>
+            </div>
+          </div>
+        }
+      </div>
+    </section>
+  }
+</div>

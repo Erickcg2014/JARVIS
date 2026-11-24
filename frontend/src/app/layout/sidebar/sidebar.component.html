@@ -1,0 +1,44 @@
+<aside class="sidebar" [class.collapsed]="collapsed()">
+  <!-- Toggle -->
+  <button
+    class="toggle-btn"
+    (click)="toggle()"
+    [title]="collapsed() ? 'Expandir menú' : 'Colapsar menú'"
+  >
+    <span class="toggle-arrow">{{ collapsed() ? "›" : "‹" }}</span>
+  </button>
+
+  <!-- Brand -->
+  <div class="brand">
+    <span class="brand-icon">◎</span>
+    @if (!collapsed()) {
+      <span class="brand-name">JARVIS</span>
+    }
+  </div>
+
+  <!-- Nav -->
+  <nav class="nav">
+    @for (item of nav; track item.path) {
+      <a
+        class="nav-item"
+        [routerLink]="item.path"
+        routerLinkActive="active"
+        [routerLinkActiveOptions]="{ exact: item.path === '/' }"
+        [title]="item.label"
+      >
+        <span class="nav-icon">{{ item.icon }}</span>
+        @if (!collapsed()) {
+          <span class="nav-label">{{ item.label }}</span>
+        }
+      </a>
+    }
+  </nav>
+
+  <!-- Status -->
+  <div class="sidebar-footer">
+    <span class="status-dot"></span>
+    @if (!collapsed()) {
+      <span class="status-text">Online</span>
+    }
+  </div>
+</aside>

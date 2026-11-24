@@ -1,0 +1,149 @@
+.new-habit-row {
+  display: flex;
+  gap: 10px;
+  margin-bottom: 24px;
+  input {
+    flex: 1;
+  }
+}
+
+.habits-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.habit-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 16px 20px;
+  transition: all 0.2s;
+
+  &.done {
+    border-color: rgba(61, 158, 110, 0.3);
+    background: rgba(61, 158, 110, 0.05);
+  }
+}
+
+.habit-left {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.check-btn {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  border: 2px solid var(--accent-border);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 1rem;
+  cursor: pointer;
+  transition: all 0.2s;
+  flex-shrink: 0;
+
+  &:hover {
+    border-color: var(--success);
+    color: var(--success);
+  }
+
+  &.checked {
+    background: var(--success);
+    border-color: var(--success);
+    color: #fff;
+    box-shadow: 0 0 10px rgba(61, 158, 110, 0.4);
+  }
+}
+
+.habit-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.habit-name {
+  font-size: 0.95rem;
+  font-weight: 500;
+}
+
+.habit-last {
+  font-size: 0.75rem;
+  color: var(--text-dim);
+}
+
+.habit-right {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.racha-badge {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 12px;
+  border-radius: 20px;
+  border: 1px solid var(--accent-border);
+  background: var(--bg-elevated);
+
+  &.racha-green {
+    border-color: rgba(61, 158, 110, 0.4);
+    background: rgba(61, 158, 110, 0.1);
+  }
+  &.racha-blue {
+    border-color: rgba(74, 127, 165, 0.4);
+    background: rgba(74, 127, 165, 0.1);
+  }
+  &.racha-gold {
+    border-color: rgba(200, 160, 32, 0.4);
+    background: rgba(200, 160, 32, 0.1);
+  }
+}
+
+.racha-fire {
+  font-size: 0.9rem;
+}
+
+.racha-num {
+  font-family: var(--font-display);
+  font-size: 0.7rem;
+  letter-spacing: 0.05em;
+  color: var(--text-secondary);
+
+  .racha-green & {
+    color: var(--success);
+  }
+  .racha-blue & {
+    color: var(--accent);
+  }
+  .racha-gold & {
+    color: #c8a020;
+  }
+}
+
+.del-btn {
+  width: 24px;
+  height: 24px;
+  border-radius: 4px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  font-size: 0.72rem;
+  transition: all 0.2s;
+
+  &:hover {
+    background: rgba(158, 61, 61, 0.2);
+    color: #e05555;
+  }
+}
+
+.empty,
+.loading {
+  text-align: center;
+  color: var(--text-secondary);
+  font-size: 0.88rem;
+  padding: 40px 0;
+}

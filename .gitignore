@@ -1,37 +1,59 @@
-credentials/
+# ── Secretos ──
 .env
+.env.*
+!.env.example
+credentials/
+*.key
+*.pem
+*.pub
+id_*
 *.json.bak
 
+# ── Datos personales de Jarvis (memorias, finanzas, actas, caché de voz) ──
+backend/data/
+*.db
+*.db-journal
+*.sqlite
+*.sqlite3
+
+# ── Python ──
 __pycache__/
 *.py[cod]
 *.pyo
 *.pyd
 .Python
-
 .venv/
 venv/
 env/
 ENV/
+*.egg-info/
 
-.vscode/
-*.code-workspace
+# ── Frontend (Angular) ──
+node_modules/
+.angular/
+frontend/dist/
+dist/
+build/
 
-terminales.bat
-
-.idea/
-
-*.log
-*.tmp
-*.temp
-logs/
-
+# ── Audio y grabaciones ──
 *.mp3
 *.wav
+*.flac
+*.m4a
+*.ogg
+*.webm
 
+# ── Editor y sistema ──
+.vscode/
+*.code-workspace
+.idea/
+terminales.bat
 .DS_Store
 Thumbs.db
 desktop.ini
 
-dist/
-build/
-*.egg-info/
+# ── Logs y temporales ──
+*.log
+*.tmp
+*.temp
+logs/

@@ -1,0 +1,20 @@
+# Dependencias del servidor (Oracle Cloud). El agente del PC usa el venv que ya tiene + websockets pypdf docx2pdf.
+fastapi
+uvicorn[standard]
+httpx
+websockets
+pydantic
+python-dotenv
+anthropic
+apscheduler
+python-telegram-bot
+google-api-python-client
+google-auth
+google-auth-oauthlib
+holidays
+python-docx
+openpyxl
+pypdf
+psutil
+yt-dlp
+tzdata

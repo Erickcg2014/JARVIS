@@ -1,0 +1,7 @@
+[Unit]
+Description=Actualiza la IP en DuckDNS
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/jarvis/duckdns.env
+ExecStart=/bin/sh -c 'curl -fsS "https://www.duckdns.org/update?domains=${DUCKDNS_DOMINIO}&token=${DUCKDNS_TOKEN}&ip=" -o /dev/null'

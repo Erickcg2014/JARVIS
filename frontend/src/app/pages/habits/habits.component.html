@@ -1,0 +1,57 @@
+<div class="page-container">
+  <h2 class="page-title">↺ Hábitos</h2>
+
+  <!-- Nuevo hábito -->
+  <div class="new-habit-row">
+    <input
+      [(ngModel)]="newName"
+      placeholder="Nuevo hábito: ejercicio, lectura, meditación..."
+      (keydown.enter)="create()"
+    />
+    <button class="btn" (click)="create()" [disabled]="!newName.trim()">
+      + Agregar
+    </button>
+  </div>
+
+  <!-- Lista -->
+  <div class="habits-list" *ngIf="!loading()">
+    <div
+      class="habit-card card"
+      *ngFor="let h of habits()"
+      [class.done]="doneToday(h)"
+    >
+      <div class="habit-left">
+        <button
+          class="check-btn"
+          (click)="check(h.id)"
+          [class.checked]="doneToday(h)"
+          [title]="doneToday(h) ? 'Ya registrado hoy' : 'Marcar como hecho hoy'"
+        >
+          {{ doneToday(h) ? "✓" : "○" }}
+        </button>
+        <div class="habit-info">
+          <span class="habit-name">{{ h.nombre }}</span>
+          <span class="habit-last" *ngIf="h.ultimo_registro">
+            Último: {{ h.ultimo_registro | date: "dd MMM" }}
+          </span>
+        </div>
+      </div>
+
+      <div class="habit-right">
+        <div class="racha-badge" [class]="rachaClass(h.racha)">
+          <span class="racha-fire">{{ h.racha >= 7 ? "🔥" : "◎" }}</span>
+          <span class="racha-num">{{ rachaLabel(h.racha) }}</span>
+        </div>
+        <button class="del-btn" (click)="delete(h.id)" title="Eliminar">
+          ✕
+        </button>
+      </div>
+    </div>
+
+    <div class="empty" *ngIf="habits().length === 0">
+      No hay hábitos registrados. ¡Agrega el primero!
+    </div>
+  </div>
+
+  <div class="loading" *ngIf="loading()">Cargando hábitos...</div>
+</div>

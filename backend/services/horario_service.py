@@ -1,0 +1,563 @@
+"""
+backend/services/horario_service.py — Horario y plan B contra la procrastinación (Fase 6.5)
+
+Cada bloque del horario ("inglés todos los días a las 8:00, 60 min") genera cada día:
+  1. Aviso al inicio con botones: ▶️ Empiezo · ⏰ En 15 min · 🔄 Mover · ✖️ Omitir
+  2. Si a los 10 minutos no has empezado → PLAN B:
+        ⚡ Versión corta (arrancar con poco) · 🕘 Mover al siguiente hueco libre
+        ↔️ Cambiar por el objetivo más atrasado · ✖️ Omitir (con motivo)
+  3. Al terminar el modo, el avance se registra solo en el objetivo.
+Además: check-ins proactivos (15:00 y 19:30), plan del día y revisión del domingo
+con estrategias según lo que pasó (motivos, retrasos, posposiciones).
+"""
+import asyncio
+from collections import Counter
+from datetime import date, datetime, time as dtime, timedelta
+
+from . import productividad_db as pdb
+from . import objetivos_service as obj
+
+AVISO_RESCATE_MIN = 10          # minutos de gracia antes del plan B
+POSPONER_MIN = 15
+ULTIMA_HORA = "22:00"           # no reprogramar después de esta hora
+
+MODO_POR_CATEGORIA = {"estudio": "estudio", "crecimiento": "estudio", "trabajo": "trabajo",
+                      "ejercicio": "ejercicio"}
+MOTIVOS = {"cansancio": "😴 Cansancio", "distraccion": "📱 Distracción", "tiempo": "⏰ No me alcanzó",
+           "imprevisto": "🚧 Imprevisto"}
+
+_notify = None
+
+
+def set_notify(fn):
+    global _notify
+    _notify = fn
+
+
+async def _avisar(mensaje: str, botones: list | None = None, tipo: str = "bloque"):
+    if _notify:
+        await _notify({"tipo": tipo, "mensaje": mensaje, "botones": botones or []})
+
+
+def _dt(fecha: date, hora: str) -> datetime:
+    return datetime.combine(fecha, dtime.fromisoformat(hora), tzinfo=pdb.TZ)
+
+
+def _hhmm(dt: datetime) -> str:
+    return dt.strftime("%H:%M")
+
+
+def modo_para(objetivo: dict | None) -> str | None:
+    return MODO_POR_CATEGORIA.get((objetivo or {}).get("categoria", ""))
+
+
+# ════════════════════════════════════════════════════════════
+#  Plantilla del horario
+# ════════════════════════════════════════════════════════════
+
+def sembrar():
+    if pdb.fila("SELECT id FROM bloques LIMIT 1"):
+        return
+    ingles = obj.buscar("ingles")
+    crear_bloque("Inglés", "08:00", 60, list(range(7)), ingles["id"] if ingles else None, "estudio")
+    print("🗓️ Horario inicial: inglés todos los días a las 8:00")
+
+
+def listar_bloques() -> list[dict]:
+    out = []
+    for b in pdb.filas("SELECT * FROM bloques WHERE activo = 1 ORDER BY hora"):
+        b["dias"] = [int(d) for d in b["dias"].split(",") if d != ""]
+        out.append(b)
+    return out
+
+
+def crear_bloque(titulo: str, hora: str, duracion: int, dias: list[int] | None = None,
+                 objetivo_id: int | None = None, modo: str | None = None) -> dict:
+    dtime.fromisoformat(hora)                     # valida HH:MM
+    if objetivo_id and not modo:
+        modo = modo_para(obj.obtener(objetivo_id))
+    bid = pdb.ejecutar(
+        "INSERT INTO bloques (titulo, objetivo_id, dias, hora, duracion, modo) VALUES (?,?,?,?,?,?)",
+        (titulo, objetivo_id, ",".join(str(d) for d in sorted(set(dias or range(7)))), hora, int(duracion), modo))
+    # Si el bloque es para hoy y aún no pasa su hora, lo agrega al día de hoy
+    _generar_dia(pdb.hoy())
+    return pdb.fila("SELECT * FROM bloques WHERE id = ?", (bid,))
+
+
+def eliminar_bloque(bloque_id: int) -> bool:
+    pdb.ejecutar("UPDATE bloques SET activo = 0 WHERE id = ?", (bloque_id,))
+    pdb.ejecutar("DELETE FROM bloques_dia WHERE bloque_id = ? AND fecha >= ? AND estado = 'pendiente'",
+                 (bloque_id, pdb.hoy().isoformat()))
+    return True
+
+
+# ════════════════════════════════════════════════════════════
+#  Bloques del día
+# ════════════════════════════════════════════════════════════
+
+def _generar_dia(fecha: date):
+    for b in listar_bloques():
+        if fecha.weekday() in b["dias"]:
+            with pdb.db() as con:
+                con.execute(
+                    "INSERT OR IGNORE INTO bloques_dia (bloque_id, fecha, titulo, objetivo_id, hora, hora_plan, "
+                    "duracion, modo) VALUES (?,?,?,?,?,?,?,?)",
+                    (b["id"], fecha.isoformat(), b["titulo"], b["objetivo_id"], b["hora"], b["hora"],
+                     b["duracion"], b["modo"]))
+
+
+def bloques_de(fecha: date | None = None) -> list[dict]:
+    fecha = fecha or pdb.hoy()
+    _generar_dia(fecha)
+    return pdb.filas("SELECT * FROM bloques_dia WHERE fecha = ? ORDER BY hora", (fecha.isoformat(),))
+
+
+def obtener_dia(bd_id: int) -> dict | None:
+    return pdb.fila("SELECT * FROM bloques_dia WHERE id = ?", (bd_id,))
+
+
+def _actualizar(bd_id: int, **campos):
+    campos["actualizado"] = pdb.ahora().isoformat(timespec="seconds")
+    sets = ", ".join(f"{k} = ?" for k in campos)
+    pdb.ejecutar(f"UPDATE bloques_dia SET {sets} WHERE id = ?", (*campos.values(), bd_id))
+
+
+ESTADO_TXT = {"pendiente": "⏳", "pospuesto": "⏰", "reprogramado": "🔄", "iniciado": "▶️", "hecho": "✅",
+              "parcial": "🟡", "reemplazado": "↔️", "omitido": "✖️"}
+
+
+def _visibles(bloques: list[dict]) -> list[dict]:
+    return [b for b in bloques if b.get("tipo") != "lista" and b.get("clave") not in ("verificacion", "plan_semanal")]
+
+
+def horario_texto(fecha: date | None = None) -> str:
+    bloques = _visibles(bloques_de(fecha))
+    if not bloques:
+        return "🗓️ No tienes bloques en el horario de hoy."
+    lineas = ["🗓️ Horario de hoy:"]
+    for b in bloques:
+        extra = f" (planeado {b['hora_plan']})" if b["hora"] != b["hora_plan"] else ""
+        lineas.append(f"  {ESTADO_TXT.get(b['estado'], '•')} {b['hora']} {b.get('emoji') or ''} {b['titulo']} · {b['duracion']} min{extra}")
+    return "\n".join(lineas)
+
+
+# ════════════════════════════════════════════════════════════
+#  Botones
+# ════════════════════════════════════════════════════════════
+
+def _b(texto: str, bd_id: int, accion: str) -> dict:
+    return {"texto": texto, "data": f"blq:{bd_id}:{accion}"}
+
+
+def botones_inicio(bd_id: int) -> list:
+    return [[_b("▶️ Empiezo", bd_id, "empezar"), _b("⏰ En 15 min", bd_id, "posponer")],
+            [_b("🔄 Mover", bd_id, "mover"), _b("✖️ Omitir", bd_id, "omitir")]]
+
+
+def botones_rescate(bd_id: int, corta: int) -> list:
+    b = obtener_dia(bd_id) or {}
+    if b.get("clave") == "gimnasio":
+        return [[_b("🏃 Plan B: trote 30 min", bd_id, "planb"), _b("🕘 Mover", bd_id, "mover")],
+                [_b("✖️ Omitir", bd_id, "omitir")]]
+    return [[_b(f"⚡ Solo {corta} min", bd_id, "corta"), _b("🕘 Mover", bd_id, "mover")],
+            [_b("↔️ Cambiar por otro", bd_id, "cambiar"), _b("✖️ Omitir", bd_id, "omitir")]]
+
+
+def botones_motivo(bd_id: int) -> list:
+    items = [_b(t, bd_id, f"omitir:{k}") for k, t in MOTIVOS.items()]
+    return [items[:2], items[2:]]
+
+
+def _corta(b: dict) -> int:
+    return max(10, min(20, b["duracion"] // 3))
+
+
+# ════════════════════════════════════════════════════════════
+#  Revisión cada minuto (la llama el scheduler)
+# ════════════════════════════════════════════════════════════
+
+async def revisar():
+    ahora = pdb.ahora()
+    from . import modes_service
+    modo_activo = modes_service.estado()
+
+    await _ofrecer_grabar_reunion(ahora)
+    for b in bloques_de(ahora.date()):
+        if b["estado"] not in ("pendiente", "pospuesto", "reprogramado") or b.get("tipo") == "lista":
+            continue
+        inicio = _dt(ahora.date(), b["hora"])
+        fin = inicio + timedelta(minutes=max(b["duracion"], 15))
+        clave = b.get("clave") or ""
+
+        # Aviso 5 minutos antes (solo bloques con actividad, no anclas de sistema)
+        if (clave not in SIN_PREAVISO and not b.get("preaviso") and b["avisos"] == 0
+                and inicio - timedelta(minutes=PREAVISO_MIN) <= ahora < inicio):
+            _actualizar(b["id"], preaviso=1)
+            await _avisar(f"⏳ En {PREAVISO_MIN} min: {b.get('emoji') or ''} {b['titulo']} ({b['hora']}).", [])
+            continue
+        if ahora < inicio or ahora > fin:
+            continue      # aún no empieza, o ya pasó (backend apagado): no se insiste
+
+        if clave in ESPECIALES:
+            await _aviso_especial(b, ahora, inicio)
+            continue
+
+        # ¿Ya está en un modo compatible? Entonces cuenta como iniciado
+        if modo_activo.get("activo") and b["modo"] and modo_activo.get("id") == b["modo"]:
+            _actualizar(b["id"], estado="iniciado", inicio_real=_hhmm(ahora))
+            continue
+
+        if b["avisos"] == 0:
+            _actualizar(b["id"], avisos=1)
+            extra = " (segunda vez que lo movemos, ¡ahora sí!)" if b["posposiciones"] >= 2 else ""
+            await _avisar(f"🕗 Son las {b['hora']}: {b['titulo']} ({b['duracion']} min){extra}. ¿Arrancamos?",
+                          botones_inicio(b["id"]))
+        elif b["avisos"] == 1 and ahora >= inicio + timedelta(minutes=AVISO_RESCATE_MIN):
+            _actualizar(b["id"], avisos=2)
+            corta = _corta(b)
+            await _avisar(
+                f"Ya van {AVISO_RESCATE_MIN} minutos y {b['titulo'].lower()} no ha arrancado. Pasa, no pasa nada; "
+                f"elijamos el plan B:\n"
+                f"⚡ Empieza solo {corta} min (lo difícil es arrancar)\n"
+                f"🕘 Muévelo al siguiente hueco libre\n"
+                f"↔️ Cámbialo por lo más atrasado de la semana\n"
+                f"✖️ Omítelo hoy (cuéntame por qué para ajustar la estrategia)",
+                botones_rescate(b["id"], corta))
+
+
+async def _ofrecer_grabar_reunion(ahora: datetime):
+    """Cuando empieza una reunión del calendario del trabajo, ofrece grabarla para el acta."""
+    from . import reunion_service
+    if reunion_service.grabando():
+        return
+    m_ahora = ahora.hour * 60 + ahora.minute
+    for ini, fin in pdb.ajuste(f"ocupado:{ahora.date().isoformat()}") or []:
+        clave = f"reunion_ofrecida:{ahora.date().isoformat()}:{ini}"
+        if -1 <= ini - m_ahora <= 1 and not pdb.ajuste(clave):
+            pdb.guardar_ajuste(clave, True)
+            await _avisar(f"🎙️ Señor, empieza su reunión de las {ini // 60:02d}:{ini % 60:02d}. ¿La grabo para "
+                          "hacer el acta? (o diga «Jarvis, reunión»)",
+                          [[{"texto": "🔴 Grabar", "data": "reu:grabar"}, {"texto": "No", "data": "nada"}]],
+                          tipo="checkin")
+
+
+PREAVISO_MIN = 5
+SIN_PREAVISO = {"despertar", "verificacion", "plan_semanal", "cama", "biblia"}
+ESPECIALES = {"despertar", "verificacion", "plan_semanal", "cama"}
+
+
+async def _aviso_especial(b: dict, ahora: datetime, inicio: datetime):
+    """Despertar, verificación nocturna, hora de la cama y plan semanal tienen su propio mensaje."""
+    from . import planificador as plan
+    clave = b["clave"]
+    if clave == "plan_semanal":
+        _actualizar(b["id"], avisos=2, estado="hecho")          # lo hace el job del domingo
+        return
+    if clave == "despertar":
+        if b.get("verificado"):
+            return
+        if b["avisos"] == 0:
+            _actualizar(b["id"], avisos=1)
+            await _avisar(f"⏰ Buenos días, señor. Son las {b['hora']}. Pies al piso, abra la cortina y tómese "
+                          "el vaso de agua. ¿Ya está en pie?", plan.botones_despertar(b["id"]), tipo="checkin")
+        elif b["avisos"] == 1 and ahora >= inicio + timedelta(minutes=10):
+            _actualizar(b["id"], avisos=2)
+            await _avisar("⏰ Señor, siguen pasando los minutos. Levántese ya: la mañana que gane ahora es la "
+                          "que le da el resto del día. 💪", plan.botones_despertar(b["id"]), tipo="checkin")
+        return
+    if clave == "verificacion":
+        if b["avisos"] == 0:
+            _actualizar(b["id"], avisos=1)
+            c = plan.checklist(ahora.date())
+            await _avisar(c["texto"], c["botones"], tipo="verificacion")
+        elif b["avisos"] == 1 and ahora >= inicio + timedelta(minutes=40):
+            _actualizar(b["id"], avisos=2, estado="hecho")
+            c = plan.checklist(ahora.date())
+            if not c["completo"]:
+                await _avisar("⬜ Señor, quedó la verificación a medias. Toma un minuto y me ayuda a ajustar su "
+                              "plan.", c["botones"], tipo="verificacion")
+        return
+    if clave == "cama":
+        if b["avisos"] == 0:
+            _actualizar(b["id"], avisos=2, estado="iniciado")
+            await _avisar("🛏️ Son las 21:30, señor: hora de ir a la cama. Celular a cargar FUERA del cuarto y libro en "
+                          "mano, aunque sea una página. La victoria de mañana empieza ahora.",
+                          [[{"texto": "📵 Celular fuera, a leer", "data": "dormir"}]], tipo="checkin")
+
+
+# ════════════════════════════════════════════════════════════
+#  Acciones sobre un bloque
+# ════════════════════════════════════════════════════════════
+
+def _siguiente_hueco(fecha: date, duracion: int, excluir: int) -> str | None:
+    ahora = pdb.ahora()
+    t = (ahora + timedelta(minutes=15)).replace(second=0, microsecond=0)
+    if 0 < t.minute <= 30:                       # redondea hacia arriba a :30 o :00
+        t = t.replace(minute=30)
+    elif t.minute > 30:
+        t = (t + timedelta(hours=1)).replace(minute=0)
+    limite = _dt(fecha, ULTIMA_HORA)
+    ocupados = [(_dt(fecha, b["hora"]), _dt(fecha, b["hora"]) + timedelta(minutes=b["duracion"]))
+                for b in bloques_de(fecha) if b["id"] != excluir and b["estado"] not in ("omitido", "reemplazado", "hecho")]
+    while t + timedelta(minutes=duracion) <= limite:
+        fin = t + timedelta(minutes=duracion)
+        if all(fin <= a or t >= z for a, z in ocupados):
+            return _hhmm(t)
+        t += timedelta(minutes=30)
+    return None
+
+
+async def _iniciar(b: dict, minutos: int, origen: str, objetivo_id: int | None = None) -> dict:
+    from . import modes_service
+    objetivo_id = objetivo_id if objetivo_id is not None else b["objetivo_id"]
+    _actualizar(b["id"], estado="iniciado", inicio_real=_hhmm(pdb.ahora()))
+    if b["modo"]:
+        r = await modes_service.iniciar(b["modo"], origen, minutos, objetivo_id=objetivo_id, bloque_dia_id=b["id"])
+        return r
+    return {"respuesta": f"▶️ {b['titulo']} en marcha. Avísame cuando termines («terminé {b['titulo'].lower()}»).",
+            "accion": None}
+
+
+async def accion(bd_id: int, accion_: str, origen: str = "telegram", hora: str | None = None,
+                 motivo: str | None = None) -> dict:
+    b = obtener_dia(bd_id)
+    if not b:
+        return {"respuesta": "No encontré ese bloque.", "accion": None}
+    if accion_.startswith("omitir:"):
+        accion_, motivo = "omitir", accion_.split(":", 1)[1]
+    if accion_.startswith("mover:"):                         # «mover:1030» desde un botón
+        x = accion_.split(":", 1)[1]
+        accion_, hora = "mover", f"{x[:2]}:{x[2:]}"
+
+    if accion_ == "empezar":
+        return await _iniciar(b, b["duracion"], origen)
+
+    if accion_ == "corta":
+        corta = _corta(b)
+        r = await _iniciar(b, corta, origen)
+        r["respuesta"] = f"⚡ Solo {corta} minutos de {b['titulo'].lower()}. Si al terminar quieres seguir, sigues. " + r["respuesta"]
+        return r
+
+    if accion_ in ("posponer", "mover") and b["posposiciones"] >= 1 and not hora:
+        minima = b.get("minima") or f"{_corta(b)} min de {b['titulo'].lower()}"
+        return {"respuesta": f"Señor, {b['titulo'].lower()} ya se pospuso una vez. Es óptimo cumplir el objetivo, "
+                             f"no aplazarlo de nuevo: hagamos la versión mínima ahora ({minima}).",
+                "accion": {"tipo": "botones", "botones": [[_b("⚡ Versión mínima ya", bd_id, "corta")],
+                                                          [_b("✖️ Hoy no (con motivo)", bd_id, "omitir")]]}}
+
+    if accion_ == "planb":
+        _actualizar(bd_id, estado="reemplazado", motivo="plan B: trote")
+        trote = obj.buscar("trotar")
+        nuevo_id = pdb.ejecutar(
+            "INSERT INTO bloques_dia (bloque_id, fecha, titulo, objetivo_id, hora, hora_plan, duracion, modo, avisos, "
+            "clave, tipo, emoji, origen) VALUES (NULL,?,?,?,?,?,?,?,2,'trote','flexible','🏃','plan')",
+            (pdb.hoy().isoformat(), "Trote (plan B del gimnasio)", trote["id"] if trote else None,
+             _hhmm(pdb.ahora()), _hhmm(pdb.ahora()), 30, "ejercicio"))
+        r = await _iniciar(obtener_dia(nuevo_id), 30, origen)
+        r["respuesta"] = "🏃 Plan B activado: 30 min de trote. El día de ejercicio no se pierde. " + r["respuesta"]
+        return r
+
+    if accion_ == "posponer":
+        nueva = _hhmm(pdb.ahora() + timedelta(minutes=POSPONER_MIN))
+        _actualizar(bd_id, estado="pospuesto", hora=nueva, avisos=0, posposiciones=b["posposiciones"] + 1)
+        texto = f"⏰ Listo, te recuerdo a las {nueva}."
+        if b["posposiciones"] + 1 >= 2:
+            texto += " Ojo: ya lo pospusiste dos veces. ¿Y si a las " + nueva + " haces solo la versión corta?"
+        return {"respuesta": texto, "accion": None}
+
+    if accion_ == "mover":
+        nueva = hora or _siguiente_hueco(pdb.hoy(), b["duracion"], bd_id)
+        if not nueva:
+            return {"respuesta": "Hoy ya no queda un hueco libre antes de las 10 pm. ¿Lo hacemos versión corta "
+                                 "ahora u omitimos?", "accion": None}
+        _actualizar(bd_id, estado="reprogramado", hora=nueva, avisos=0, preaviso=0,
+                    posposiciones=b["posposiciones"] + (0 if hora else 1))
+        if b.get("evento_id"):
+            from . import planificador
+            asyncio.create_task(planificador.sincronizar_eventos([bd_id]))
+        return {"respuesta": f"🔄 {b['titulo']} movido a las {nueva}. Ahí te aviso.", "accion": None}
+
+    if accion_ == "cambiar":
+        candidatos = [p for p in obj.prioridades_hoy(limite=8)
+                      if p["objetivo_id"] != b["objetivo_id"] and modo_para(obj.obtener(p["objetivo_id"]))]
+        if not candidatos:
+            return await accion(bd_id, "mover", origen)
+        p = candidatos[0]
+        o = obj.obtener(p["objetivo_id"])
+        _actualizar(bd_id, estado="reemplazado", motivo=f"cambiado por {o['nombre']}")
+        nuevo_id = pdb.ejecutar(
+            "INSERT INTO bloques_dia (bloque_id, fecha, titulo, objetivo_id, hora, hora_plan, duracion, modo, avisos) "
+            "VALUES (NULL,?,?,?,?,?,?,?,2)",
+            (pdb.hoy().isoformat(), o["nombre"], o["id"], _hhmm(pdb.ahora()), _hhmm(pdb.ahora()),
+             b["duracion"], modo_para(o)))
+        r = await _iniciar(obtener_dia(nuevo_id), b["duracion"], origen)
+        r["respuesta"] = f"↔️ Cambio de plan: {p['sugerencia']}, que va {p['estado'].replace('_', ' ')}. " + r["respuesta"]
+        return r
+
+    if accion_ == "omitir":
+        if not motivo:
+            return {"respuesta": f"¿Por qué omitimos {b['titulo'].lower()} hoy? Me sirve para ajustar la estrategia.",
+                    "accion": {"tipo": "botones", "botones": botones_motivo(bd_id)}}
+        _actualizar(bd_id, estado="omitido", motivo=motivo)
+        consejo = {
+            "cansancio": "Descansa sin culpa. Si se repite, movemos este bloque a una hora con más energía.",
+            "distraccion": "Para la próxima: celular en otra habitación y modo concentración 5 min antes.",
+            "tiempo": "Si pasa seguido, partimos el bloque en dos más cortos.",
+            "imprevisto": "Pasa. Lo importante es retomar mañana.",
+        }.get(motivo, "Anotado.")
+        return {"respuesta": f"✖️ Omitido ({MOTIVOS.get(motivo, motivo)}). {consejo}", "accion": None}
+
+    if accion_ == "hecho":
+        _actualizar(bd_id, estado="hecho")
+        if b["objetivo_id"]:
+            o = obj.obtener(b["objetivo_id"])
+            cant = {"horas": b["duracion"] / 60, "diario": b["duracion"], "veces": 1}[o["tipo"]]
+            obj.registrar(o["id"], cant, origen="bloque")
+        return {"respuesta": f"✅ {b['titulo']} completado. ¡Bien!", "accion": None}
+
+    return {"respuesta": "No reconozco esa acción.", "accion": None}
+
+
+def registrar_fin_de_modo(objetivo_id: int | None, bloque_dia_id: int | None, minutos: int, completado: bool) -> str:
+    """La llama modes_service al terminar un modo. Devuelve texto para el resumen."""
+    texto = ""
+    if bloque_dia_id and obtener_dia(bloque_dia_id):
+        _actualizar(bloque_dia_id, estado="hecho" if completado else ("parcial" if minutos >= 5 else "omitido"),
+                    motivo="" if completado else "terminado antes")
+    if objetivo_id and minutos >= 5:
+        o = obj.obtener(objetivo_id)
+        if o:
+            cant = {"horas": round(minutos / 60, 2), "diario": minutos, "veces": 1 if minutos >= 15 else 0}[o["tipo"]]
+            if cant:
+                r = obj.registrar(objetivo_id, cant, origen="modo")
+                texto = f"Sumé {minutos} min a {o['nombre']} ({r['progreso']['texto']})."
+    return texto
+
+
+# ════════════════════════════════════════════════════════════
+#  Plan del día, check-ins y revisión semanal
+# ════════════════════════════════════════════════════════════
+
+def plan_del_dia_texto() -> str:
+    partes = []
+    prios = obj.prioridades_hoy()
+    if prios:
+        partes.append("🎯 Para no atrasarte, hoy conviene:\n" + "\n".join(f"  • {p['sugerencia']}" for p in prios))
+    bloques = [b for b in _visibles(bloques_de()) if b["estado"] in ("pendiente", "pospuesto", "reprogramado")]
+    if bloques:
+        partes.append("🗓️ Tu horario:\n" + "\n".join(f"  • {b['hora']} {b['titulo']} ({b['duracion']} min)" for b in bloques))
+    return "\n\n".join(partes)
+
+
+async def checkin():
+    """Check-in proactivo (15:00 y 19:30): solo escribe si hay algo concreto que hacer."""
+    from . import modes_service
+    if modes_service.estado().get("activo"):
+        return
+    prios = obj.prioridades_hoy(limite=3)
+    if not prios:
+        return
+    top = prios[0]
+    lista = "\n".join(f"  • {p['sugerencia']}" for p in prios)
+    botones = []
+    if modo_para(obj.obtener(top["objetivo_id"])):
+        botones.append([{"texto": f"▶️ {top['sugerencia'][:30]} ahora", "data": f"obj:{top['objetivo_id']}:empezar"}])
+    botones.append([{"texto": "✅ Ya lo hice", "data": f"obj:{top['objetivo_id']}:hecho"},
+                    {"texto": "⏰ Más tarde", "data": "nada"}])
+    await _avisar(f"🕒 Check-in rápido. Hoy aún te falta:\n{lista}\n\n¿Arrancamos con {top['sugerencia']}? "
+                  "Con 20 minutos ya cuenta.", botones, tipo="checkin")
+
+
+async def empezar_objetivo(objetivo_id: int, origen: str = "telegram", minutos: int | None = None) -> dict:
+    from . import modes_service
+    o = obj.obtener(objetivo_id)
+    if not o:
+        return {"respuesta": "No encontré ese objetivo.", "accion": None}
+    modo = modo_para(o)
+    if not modo:
+        return {"respuesta": f"¡Vamos con {o['nombre'].lower()}! Avísame cuando termines.", "accion": None}
+    if minutos is None:
+        p = obj.progreso(o)
+        minutos = int(p.get("faltante_hoy_min") or 0) or 30
+        if o["tipo"] == "horas":
+            minutos = 60
+    return await modes_service.iniciar(modo, origen, minutos, objetivo_id=objetivo_id)
+
+
+def estadisticas_semana(ref: date | None = None) -> dict:
+    ref = ref or pdb.hoy()
+    lunes, domingo = obj.semana(ref)
+    bloques = pdb.filas("SELECT * FROM bloques_dia WHERE fecha BETWEEN ? AND ?", (lunes.isoformat(), domingo.isoformat()))
+    estados = Counter(b["estado"] for b in bloques)
+    motivos = Counter(b["motivo"] for b in bloques if b["estado"] == "omitido" and b["motivo"])
+    retrasos = []
+    for b in bloques:
+        if b["inicio_real"]:
+            d = (_dt(lunes, b["inicio_real"]) - _dt(lunes, b["hora_plan"])).total_seconds() / 60
+            retrasos.append(max(0, d))
+    progreso = obj.progreso_semana(ref)
+    return {
+        "desde": lunes.isoformat(), "hasta": domingo.isoformat(),
+        "objetivos": [{"nombre": p["nombre"], "texto": p["texto"], "estado": p["estado"]} for p in progreso],
+        "cumplidos": sum(1 for p in progreso if p["estado"] == "cumplido"),
+        "total": len(progreso),
+        "bloques": dict(estados),
+        "no_iniciados": sum(1 for b in bloques if b["estado"] in ("pendiente",) and b["fecha"] < ref.isoformat()),
+        "motivos_omision": dict(motivos),
+        "posposiciones": sum(b["posposiciones"] for b in bloques),
+        "retraso_promedio_min": round(sum(retrasos) / len(retrasos)) if retrasos else 0,
+    }
+
+
+def estrategias(est: dict) -> list[str]:
+    """Reglas simples según lo que pasó en la semana."""
+    tips = []
+    m = est["motivos_omision"]
+    if m.get("distraccion", 0) >= 2:
+        tips.append("📱 Te ganó la distracción varias veces: deja el celular en otra habitación y activa el "
+                    "Modo concentración de Android 5 minutos antes del bloque.")
+    if m.get("cansancio", 0) >= 2:
+        tips.append("😴 El cansancio se repite: mueve ese bloque a una hora con más energía, o empieza siempre "
+                    "con la versión corta.")
+    if m.get("tiempo", 0) >= 2:
+        tips.append("⏰ No te alcanza el tiempo: parte los bloques largos en dos de 30 min.")
+    if est["posposiciones"] >= 3:
+        tips.append("⏳ Pospusiste varias veces: deja todo listo la noche anterior (material abierto, ropa del gym).")
+    if est["retraso_promedio_min"] >= 10:
+        tips.append(f"🐢 Empiezas en promedio {est['retraso_promedio_min']} min tarde: pon una alarma 5 min antes "
+                    "y arranca con la versión corta.")
+    if est["no_iniciados"] >= 2:
+        tips.append("🔕 Varios bloques ni se iniciaron: revisa si el horario es realista para tu semana.")
+    riesgo = [o["nombre"] for o in est["objetivos"] if o["estado"] == "en_riesgo"]
+    if len(riesgo) >= 3:
+        tips.append(f"🎯 Quedaron cortos: {', '.join(riesgo[:3])}. Mejor bajar la meta un poco y cumplirla, "
+                    "que dejarla alta y frustrarte; o darles un bloque fijo en el horario.")
+    return tips
+
+
+def revision_texto(est: dict, sugerencias_ia: str = "") -> str:
+    lineas = [f"📊 Revisión de la semana ({est['desde'][5:]} a {est['hasta'][5:]})",
+              f"Cumpliste {est['cumplidos']} de {est['total']} objetivos.", ""]
+    for o in est["objetivos"]:
+        lineas.append(f"{obj.ICONO_ESTADO[o['estado']]} {o['nombre']}: {o['texto']}")
+    b = est["bloques"]
+    if b:
+        lineas += ["", f"🗓️ Bloques: {b.get('hecho', 0)} hechos · {b.get('parcial', 0)} parciales · "
+                       f"{b.get('omitido', 0)} omitidos · {est['posposiciones']} posposiciones"]
+    tips = estrategias(est)
+    if tips:
+        lineas += ["", "💡 Ajustes para la próxima semana:"] + [f"  {t}" for t in tips]
+    if sugerencias_ia:
+        lineas += ["", sugerencias_ia]
+    return "\n".join(lineas)
+
+
+async def revision_semanal():
+    est = estadisticas_semana()
+    sugerencias = ""
+    try:
+        from .ai_service import sugerir_estrategias
+        sugerencias = await sugerir_estrategias(est)
+    except Exception as e:
+        print(f"⚠️ Revisión semanal sin IA: {e}")
+    await _avisar(revision_texto(est, sugerencias), tipo="notificacion")

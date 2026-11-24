@@ -1,0 +1,54 @@
+<div class="page-container">
+  <h2 class="page-title">◈ Notas</h2>
+
+  <!-- Nueva nota -->
+  <div class="card new-note-card">
+    <textarea
+      [(ngModel)]="newText"
+      placeholder="Escribe una nota rápida..."
+      rows="3"
+    ></textarea>
+    <div class="new-note-footer">
+      <input
+        [(ngModel)]="newTags"
+        placeholder="Etiquetas: trabajo, ideas, personal"
+        class="tags-input"
+      />
+      <button class="btn" (click)="create()" [disabled]="!newText.trim()">
+        Guardar
+      </button>
+    </div>
+  </div>
+
+  <!-- Búsqueda -->
+  <div class="search-bar">
+    <input [(ngModel)]="filter" placeholder="🔍 Buscar notas o etiquetas..." />
+  </div>
+
+  <!-- Lista -->
+  <div class="notes-grid" *ngIf="!loading()">
+    <div class="note-card card" *ngFor="let note of filtered">
+      <p class="note-content">{{ note.contenido }}</p>
+      <div class="note-footer">
+        <div class="note-tags">
+          <span class="tag" *ngFor="let tag of tags(note)">{{ tag }}</span>
+        </div>
+        <div class="note-meta">
+          <span class="note-date">{{ formatDate(note.creado_en) }}</span>
+          <button class="del-btn" (click)="delete(note.id)" title="Eliminar">
+            ✕
+          </button>
+        </div>
+      </div>
+    </div>
+    <div class="empty" *ngIf="filtered.length === 0">
+      {{
+        notes().length === 0
+          ? "No hay notas aún."
+          : 'Sin resultados para "' + filter + '".'
+      }}
+    </div>
+  </div>
+
+  <div class="loading" *ngIf="loading()">Cargando notas...</div>
+</div>

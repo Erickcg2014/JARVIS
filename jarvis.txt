@@ -1,0 +1,6 @@
+curl https://api.fish.audio/v1/tts \
+  -H "Authorization: Bearer sk-fish-FKbjHXq11uqHmrM83lmfFv7cR05fDF5YDxTVhgwo24k" \
+  -H "Content-Type: application/json" \
+  -H "model: s2.1-pro-free" \
+  -d '{"text": "Hello! Welcome to Fish Audio."}' \
+  --output welcome.mp3
