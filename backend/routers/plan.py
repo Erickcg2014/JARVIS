@@ -27,8 +27,11 @@ class Periodo(BaseModel):
 @router.get("/hoy")
 def hoy(fecha: str | None = None):
     f = date.fromisoformat(fecha) if fecha else pdb.hoy()
-    bloques = pdb.filas("SELECT id, clave, titulo, emoji, hora, duracion, estado, verificado, tipo, minima, hora_real "
-                        "FROM bloques_dia WHERE fecha = ? AND origen = 'plan' ORDER BY hora", (f.isoformat(),))
+    bloques = pdb.filas("SELECT id, clave, titulo, emoji, hora, duracion, estado, verificado, tipo, minima, hora_real, "
+                        "nota FROM bloques_dia WHERE fecha = ? AND origen IN ('plan', 'extra') "
+                        "AND estado != 'reemplazado' ORDER BY hora", (f.isoformat(),))
+    for b in bloques:
+        b["hora_12"] = plan.h12(b["hora"])
     return {"fecha": f.isoformat(), "tipo_dia": plan.tipo_dia(f), "bloques": bloques, "checklist": plan.checklist(f)}
 
 
@@ -84,7 +87,8 @@ def bloques_semana(lunes: str | None = None):
     l = date.fromisoformat(lunes) if lunes else plan.lunes_de(pdb.hoy())
     from datetime import timedelta
     return pdb.filas("SELECT id, fecha, clave, titulo, emoji, hora, duracion, estado, verificado, tipo, color "
-                     "FROM bloques_dia WHERE origen = 'plan' AND fecha BETWEEN ? AND ? ORDER BY fecha, hora",
+                     "FROM bloques_dia WHERE origen IN ('plan', 'extra') AND estado != 'reemplazado' "
+                     "AND fecha BETWEEN ? AND ? ORDER BY fecha, hora",
                      (l.isoformat(), (l + timedelta(days=6)).isoformat()))
 
 

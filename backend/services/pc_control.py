@@ -475,3 +475,18 @@ def agregar_rutina(nombre: str, abrir_: list[dict], alias: list[str] | None = No
     cat["rutinas"].append({"nombre": nombre, "alias": [norm(nombre), *(alias or [])], "abrir": abrir_, "mensaje": mensaje})
     _guardar(cat)
     return f"✅ Rutina {nombre} lista. Diga «vamos a trabajar en {nombre.lower()}»."
+
+
+def ventana_activa() -> str:
+    """Título de la ventana que el señor tiene al frente (para detectar distracciones en bloques de estudio)."""
+    if os.name != "nt":
+        return ""
+    try:
+        user32 = ctypes.windll.user32
+        hwnd = user32.GetForegroundWindow()
+        largo = user32.GetWindowTextLengthW(hwnd)
+        buf = ctypes.create_unicode_buffer(largo + 1)
+        user32.GetWindowTextW(hwnd, buf, largo + 1)
+        return buf.value or ""
+    except Exception:
+        return ""

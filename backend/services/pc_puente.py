@@ -201,13 +201,15 @@ LECTURAS = {("blocker", "es_admin"): ("es_admin", True),
 # Valor si el PC está apagado
 POR_DEFECTO = {"bloquear_grupos": {}, "cerrar_procesos": [], "pedir_desactivar_filtro": {"estado": "en_espera",
                "minutos": "?"}, "cancelar_desactivar_filtro": False, "aplicar_filtro_adulto": {"activo": False},
-               "reactivar_filtro": {"activo": False}, "abrir_en_pc": False, "tecla_multimedia": False}
+               "reactivar_filtro": {"activo": False}, "abrir_en_pc": False, "tecla_multimedia": False,
+               "ventana_activa": ""}
 PROXIES = {
     "blocker": ["es_admin", "bloquear_grupos", "desbloquear_enfoque", "bloquear_seccion", "quitar_seccion",
                 "youtube_bloqueado", "cerrar_procesos", "aplicar_filtro_adulto", "estado_filtro",
                 "pedir_desactivar_filtro", "cancelar_desactivar_filtro", "reactivar_filtro"],
     "music_service": ["abrir_en_pc", "tecla_multimedia"],
     "reunion_service": ["grabando"],
+    "pc_control": ["ventana_activa"],
 }
 
 

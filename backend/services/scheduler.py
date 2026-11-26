@@ -27,6 +27,8 @@ def set_notify_callback(fn):
 
 
 async def _notify(tipo: str, mensaje: str, botones: list | None = None):
+    import re as _re
+    mensaje = _re.sub(r"(\bm)\.\.", r"\1.", mensaje or "")
     # No molestar: durante un modo de enfoque los avisos no urgentes se guardan
     from . import modes_service
     if modes_service.silenciar(tipo, mensaje):
@@ -151,6 +153,22 @@ async def vigilar_calendario():
     await _seguro(vig(lambda m, b=None: _notify("bloque", m, b)), "calendario")
 
 
+async def horario_de_manana():
+    """8 p. m.: horario de mañana para revisarlo (botones: está bien / cambiar / programar objetivos)."""
+    from .planificador import revision_nocturna
+
+    async def _hacer():
+        r = await revision_nocturna()
+        await _notify("notificacion", r["texto"], r["botones"])
+    await _seguro(_hacer(), "horario de mañana")
+
+
+async def guardar_calendario():
+    """10 p. m.: guarda en Google Calendar el horario de mañana."""
+    from .planificador import guardar_calendario_manana
+    await _seguro(guardar_calendario_manana(), "guardar calendario")
+
+
 async def cierre_semanal():
     from .planificador import cierre_semanal as cs
     await _seguro(cs(lambda m, b=None: _notify("notificacion", m, b)), "cierre semanal")
@@ -210,6 +228,8 @@ def init_scheduler():
         (horas_riesgo,         CronTrigger(hour=22, minute=0)),
         (horas_riesgo,         CronTrigger(hour=5, minute=0)),
         (cierre_semanal,       CronTrigger(day_of_week="sun", hour=20, minute=30)),
+        (horario_de_manana,    CronTrigger(hour=20, minute=0)),
+        (guardar_calendario,   CronTrigger(hour=22, minute=0)),
         # GBA: cuentas de cobro, registro de actividades y correo de los miércoles
         (_gba("cuentas_cobro", "preguntar_novedades"), CronTrigger(day=24, hour=10, minute=0)),
         (_gba("cuentas_cobro", "tarea_diaria"),        CronTrigger(hour=8, minute=10)),
@@ -229,8 +249,8 @@ def init_scheduler():
         scheduler.add_job(fn, trigger, id=f"{fn.__name__}_{i}", replace_existing=True,
                           misfire_grace_time=120, coalesce=True)
     scheduler.start()
-    print("⏰ Scheduler iniciado: horario cada minuto · calendario cada 5 min · 7:30 lectura · 8:00 plan · "
-          "21:00 verificación · 21:30 cama · dom 20:30 resumen y plan de la semana")
+    print("⏰ Scheduler iniciado: horario cada minuto · calendario cada 5 min · 7:30 a. m. lectura · "
+          "8:00 p. m. horario de mañana · 9:00 p. m. cumplimiento · 9:30 p. m. cama · 10:00 p. m. calendario")
 
 
 def stop_scheduler():

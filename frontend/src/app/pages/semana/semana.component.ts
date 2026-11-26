@@ -11,6 +11,8 @@ interface ItemCheck {
   hora: string;
   verificado: '' | 'si' | 'parcial' | 'no';
   minima: string;
+  racha?: number;
+  clave?: string;
 }
 
 interface Checklist {
@@ -76,6 +78,8 @@ export class SemanaComponent implements OnInit {
   readonly dias = ['Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb', 'Dom'];
   lunes = signal(this.lunesDe(new Date()));
   checklist = signal<Checklist | null>(null);
+  /** Día que se está revisando en «Cumplimiento» (por defecto hoy) */
+  diaCumplimiento = signal(this.iso(new Date()));
   resumen = signal<Resumen | null>(null);
   bloques = signal<Bloque[]>([]);
   periodos = signal<Periodo[]>([]);
@@ -95,8 +99,9 @@ export class SemanaComponent implements OnInit {
     for (const b of this.bloques()) {
       if (
         b.tipo === 'lista' ||
-        b.clave === 'verificacion' ||
-        b.clave === 'plan_semanal'
+        ['verificacion', 'plan_semanal', 'revision', 'hueco_descanso'].includes(
+          b.clave,
+        )
       )
         continue;
       grupos[(new Date(b.fecha + 'T12:00:00').getDay() + 6) % 7].push(b);
@@ -141,19 +146,55 @@ export class SemanaComponent implements OnInit {
       this.resumen.set(r);
       this.bloques.set(b);
       this.periodos.set(p.periodos);
-      if (this.esSemanaActual()) {
-        const h = await firstValueFrom(
-          this.http.get<{ checklist: Checklist }>(`${this.api}/plan/hoy`),
-        );
-        this.checklist.set(h.checklist);
-      } else {
-        this.checklist.set(null);
+      if (!this.diasCumplimiento().includes(this.diaCumplimiento())) {
+        const dias = this.diasCumplimiento();
+        this.diaCumplimiento.set(dias[dias.length - 1] ?? this.lunes());
       }
+      await this.cargarCumplimiento();
     } catch {
       this.avisar('⚠️ No pude conectar con Jarvis.');
     } finally {
       this.cargando.set(false);
     }
+  }
+
+  /** Días de la semana mostrada que ya pasaron (o son hoy): se pueden marcar */
+  diasCumplimiento(): string[] {
+    const hoy = this.iso(new Date());
+    const res: string[] = [];
+    const d = new Date(this.lunes() + 'T12:00:00');
+    for (let i = 0; i < 7; i++) {
+      const x = this.iso(d);
+      if (x <= hoy) res.push(x);
+      d.setDate(d.getDate() + 1);
+    }
+    return res;
+  }
+
+  async cargarCumplimiento() {
+    try {
+      const h = await firstValueFrom(
+        this.http.get<{ checklist: Checklist }>(
+          `${this.api}/plan/hoy?fecha=${this.diaCumplimiento()}`,
+        ),
+      );
+      this.checklist.set(h.checklist);
+    } catch {
+      this.checklist.set(null);
+    }
+  }
+
+  async elegirDia(fecha: string) {
+    this.diaCumplimiento.set(fecha);
+    await this.cargarCumplimiento();
+  }
+
+  /** «13:30» → «1:30 p. m.» */
+  h12(hhmm: string | null | undefined): string {
+    if (!hhmm || !/^\d{1,2}:\d{2}$/.test(hhmm)) return hhmm ?? '';
+    const [h, m] = hhmm.split(':').map(Number);
+    if (h === 12 && m === 0) return '12:00 m.';
+    return `${h % 12 || 12}:${String(m).padStart(2, '0')} ${h < 12 ? 'a. m.' : 'p. m.'}`;
   }
 
   cambiarSemana(delta: number) {
@@ -170,7 +211,7 @@ export class SemanaComponent implements OnInit {
         valor,
       }),
     );
-    this.checklist.set(r);
+    await this.cargarCumplimiento();
     if (r.cierre) this.avisar(r.cierre);
     const res = await firstValueFrom(
       this.http.get<Resumen>(`${this.api}/plan/semana?lunes=${this.lunes()}`),

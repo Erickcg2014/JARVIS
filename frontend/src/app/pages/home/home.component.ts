@@ -175,8 +175,10 @@ export class HomeComponent implements OnInit, OnDestroy {
         };
         const pendientes = (d.bloques || []).filter(
           (b: any) =>
-            !['hecho', 'omitido', 'reprogramado', 'pospuesto'].includes(
-              b.estado,
+            !['hecho', 'omitido', 'reemplazado'].includes(b.estado) &&
+            !['lista', 'hueco'].includes(b.tipo) &&
+            !['revision', 'verificacion', 'plan_semanal', 'despertar'].includes(
+              b.clave,
             ),
         );
         const actual = pendientes.find(
@@ -188,7 +190,7 @@ export class HomeComponent implements OnInit, OnDestroy {
         this.bloque.set(
           b
             ? {
-                hora: b.hora,
+                hora: this.h12(b.hora),
                 titulo: b.titulo,
                 emoji: b.emoji,
                 ahora: !!actual,
@@ -208,6 +210,13 @@ export class HomeComponent implements OnInit, OnDestroy {
     } catch {
       /* nada */
     }
+  }
+
+  /** «13:30» → «1:30 p. m.» */
+  h12(hhmm: string): string {
+    const [h, m] = (hhmm || '0:0').split(':').map(Number);
+    if (h === 12 && m === 0) return '12:00 m.';
+    return `${h % 12 || 12}:${String(m).padStart(2, '0')} ${h < 12 ? 'a. m.' : 'p. m.'}`;
   }
 
   // ── Formato de las respuestas (negritas, listas, saltos de línea) ──

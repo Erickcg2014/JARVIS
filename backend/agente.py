@@ -64,7 +64,7 @@ from backend.services import metricas  # noqa: E402
 
 SERVIDOR = os.getenv("JARVIS_SERVIDOR", "wss://jarvis-erick.duckdns.org/api/agente")
 TOKEN = os.getenv("AGENTE_TOKEN", "")
-MODULOS_FN = {"blocker", "music_service", "reunion_service"}
+MODULOS_FN = {"blocker", "music_service", "reunion_service", "pc_control"}
 
 _ws = None
 _cola: collections.deque = collections.deque(maxlen=100)     # avisos mientras no hay conexión

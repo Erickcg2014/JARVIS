@@ -35,6 +35,8 @@ def set_notify(fn):
 
 
 async def _avisar(mensaje: str, botones: list | None = None, tipo: str = "bloque"):
+    import re as _re
+    mensaje = _re.sub(r"(\bm)\.\.", r"\1.", mensaje)          # «7:30 a. m..» → «7:30 a. m.»
     if _notify:
         await _notify({"tipo": tipo, "mensaje": mensaje, "botones": botones or []})
 
@@ -127,7 +129,8 @@ ESTADO_TXT = {"pendiente": "⏳", "pospuesto": "⏰", "reprogramado": "🔄", "i
 
 
 def _visibles(bloques: list[dict]) -> list[dict]:
-    return [b for b in bloques if b.get("tipo") != "lista" and b.get("clave") not in ("verificacion", "plan_semanal")]
+    return [b for b in bloques if b.get("tipo") != "lista" and b.get("clave") not in ("verificacion", "plan_semanal",
+                                                                                       "revision")]
 
 
 def horario_texto(fecha: date | None = None) -> str:
@@ -136,8 +139,8 @@ def horario_texto(fecha: date | None = None) -> str:
         return "🗓️ No tienes bloques en el horario de hoy."
     lineas = ["🗓️ Horario de hoy:"]
     for b in bloques:
-        extra = f" (planeado {b['hora_plan']})" if b["hora"] != b["hora_plan"] else ""
-        lineas.append(f"  {ESTADO_TXT.get(b['estado'], '•')} {b['hora']} {b.get('emoji') or ''} {b['titulo']} · {b['duracion']} min{extra}")
+        extra = f" (planeado {_h12(b['hora_plan'])})" if b["hora"] != b["hora_plan"] else ""
+        lineas.append(f"  {ESTADO_TXT.get(b['estado'], '•')} {_h12(b['hora'])} {b.get('emoji') or ''} {b['titulo']} · {b['duracion']} min{extra}")
     return "\n".join(lineas)
 
 
@@ -176,6 +179,22 @@ def _corta(b: dict) -> int:
 #  Revisión cada minuto (la llama el scheduler)
 # ════════════════════════════════════════════════════════════
 
+# Rutina y comidas: sin avisos (solo aparecen en el horario). La cicla sí avisa.
+SILENCIOSOS = {"desayuno", "ducha", "biblia", "almuerzo_comer", "revision", "plan_semanal"}
+# Actividades con alerta de procrastinación (10 min sin empezar → aviso · 25 min → bloqueo automático)
+CON_ALERTA = {"ingles", "datacamp", "versatil", "gimnasio", "cicla_trote", "trabajo", "almuerzo", "aseo_sencillo",
+              "aseo_general"}
+BLOQUEO_AUTOMATICO_MIN = 25
+DISTRACCIONES = (r"youtube|netflix|facebook|instagram|tiktok|twitch|reddit|twitter|\bx\.com|steam|valorant|"
+                 r"league of legends|epic games|9gag|disney\+|prime video|kick\.com|roblox|minecraft")
+_distraccion = {"bloque": None, "minutos": 0, "avisos": 0}
+
+
+def _h12(hhmm: str) -> str:
+    from .planificador import h12
+    return h12(hhmm)
+
+
 async def revisar():
     ahora = pdb.ahora()
     from . import modes_service
@@ -183,17 +202,19 @@ async def revisar():
 
     await _ofrecer_grabar_reunion(ahora)
     for b in bloques_de(ahora.date()):
-        if b["estado"] not in ("pendiente", "pospuesto", "reprogramado") or b.get("tipo") == "lista":
+        if b["estado"] not in ("pendiente", "pospuesto", "reprogramado") or b.get("tipo") in ("lista", "reunion", "hueco"):
             continue
         inicio = _dt(ahora.date(), b["hora"])
         fin = inicio + timedelta(minutes=max(b["duracion"], 15))
         clave = b.get("clave") or ""
+        if clave in SILENCIOSOS:
+            continue
 
         # Aviso 5 minutos antes (solo bloques con actividad, no anclas de sistema)
         if (clave not in SIN_PREAVISO and not b.get("preaviso") and b["avisos"] == 0
                 and inicio - timedelta(minutes=PREAVISO_MIN) <= ahora < inicio):
             _actualizar(b["id"], preaviso=1)
-            await _avisar(f"⏳ En {PREAVISO_MIN} min: {b.get('emoji') or ''} {b['titulo']} ({b['hora']}).", [])
+            await _avisar(f"⏳ En {PREAVISO_MIN} min: {b.get('emoji') or ''} {b['titulo']} ({_h12(b['hora'])}).", [])
             continue
         if ahora < inicio or ahora > fin:
             continue      # aún no empieza, o ya pasó (backend apagado): no se insiste
@@ -210,19 +231,83 @@ async def revisar():
         if b["avisos"] == 0:
             _actualizar(b["id"], avisos=1)
             extra = " (segunda vez que lo movemos, ¡ahora sí!)" if b["posposiciones"] >= 2 else ""
-            await _avisar(f"🕗 Son las {b['hora']}: {b['titulo']} ({b['duracion']} min){extra}. ¿Arrancamos?",
+            await _avisar(f"🕗 Son las {_h12(b['hora'])}: {b.get('emoji') or ''} {b['titulo']} "
+                          f"({b['duracion']} min){extra}. ¿Arrancamos? (o dígame «comenzaré con …»)",
                           botones_inicio(b["id"]))
-        elif b["avisos"] == 1 and ahora >= inicio + timedelta(minutes=AVISO_RESCATE_MIN):
+        elif b["avisos"] == 1 and ahora >= inicio + timedelta(minutes=AVISO_RESCATE_MIN) and clave in CON_ALERTA:
             _actualizar(b["id"], avisos=2)
-            corta = _corta(b)
-            await _avisar(
-                f"Ya van {AVISO_RESCATE_MIN} minutos y {b['titulo'].lower()} no ha arrancado. Pasa, no pasa nada; "
-                f"elijamos el plan B:\n"
-                f"⚡ Empieza solo {corta} min (lo difícil es arrancar)\n"
-                f"🕘 Muévelo al siguiente hueco libre\n"
-                f"↔️ Cámbialo por lo más atrasado de la semana\n"
-                f"✖️ Omítelo hoy (cuéntame por qué para ajustar la estrategia)",
-                botones_rescate(b["id"], corta))
+            await _avisar(f"⚠️ Señor, «{b['titulo']}» debía empezar a las {_h12(b['hora'])} y ya van "
+                          f"{AVISO_RESCATE_MIN} minutos. Si en un rato sigue sin arrancar, bloqueo las distracciones.",
+                          botones_procrastinacion(b["id"]), tipo="procrastinacion")
+        elif (b["avisos"] == 2 and ahora >= inicio + timedelta(
+                minutes=min(BLOQUEO_AUTOMATICO_MIN, max(AVISO_RESCATE_MIN + 5, b["duracion"] - 5)))
+              and clave in CON_ALERTA and not modo_activo.get("activo")):
+            _actualizar(b["id"], avisos=3)
+            r = await _bloquear(b, ahora)
+            await _avisar(f"🔒 «{b['titulo']}» sigue sin arrancar. "
+                          f"{r} Vamos, señor: lo difícil es empezar.", [], tipo="procrastinacion")
+
+    await _vigilar_distracciones(ahora)
+
+
+async def _bloquear(b: dict, ahora: datetime) -> str:
+    """Bloquea distracciones el resto del bloque (modo enfoque del tipo de actividad)."""
+    from . import modes_service
+    fin = _dt(ahora.date(), b["hora"]) + timedelta(minutes=b["duracion"])
+    minutos = max(10, int((fin - ahora).total_seconds() // 60))
+    modo = b.get("modo") or ("trabajo" if b.get("clave") == "trabajo" else "estudio")
+    r = await modes_service.iniciar(modo, "procrastinacion", minutos, objetivo_id=b.get("objetivo_id"),
+                                    bloque_dia_id=b["id"])
+    _actualizar(b["id"], estado="iniciado", inicio_real=_hhmm(ahora))
+    return f"Activé el modo {modo} {minutos} min (distracciones bloqueadas)." if r else "Activé el bloqueo."
+
+
+async def _vigilar_distracciones(ahora: datetime):
+    """Durante un bloque de estudio o trabajo, mira la ventana activa del PC (vía agente).
+    3 minutos en YouTube, redes o juegos → aviso. La segunda vez en el mismo bloque → bloqueo."""
+    import re as _re
+    actual = None
+    for b in bloques_de(ahora.date()):
+        if b.get("clave") not in ("ingles", "datacamp", "versatil", "trabajo") or b["estado"] in ("hecho", "omitido",
+                                                                                                    "reemplazado"):
+            continue
+        ini = _dt(ahora.date(), b["hora"])
+        if ini <= ahora < ini + timedelta(minutes=b["duracion"]):
+            actual = b
+            break
+    if not actual:
+        _distraccion.update(bloque=None, minutos=0, avisos=0)
+        return
+    if _distraccion["bloque"] != actual["id"]:
+        _distraccion.update(bloque=actual["id"], minutos=0, avisos=0)
+    try:
+        from . import pc_control
+        titulo = await asyncio.to_thread(pc_control.ventana_activa) or ""
+    except Exception:
+        return
+    if not _re.search(DISTRACCIONES, titulo, _re.I):
+        _distraccion["minutos"] = 0
+        return
+    _distraccion["minutos"] += 1
+    if _distraccion["minutos"] < 3:
+        return
+    _distraccion["minutos"] = 0
+    _distraccion["avisos"] += 1
+    if _distraccion["avisos"] == 1:
+        await _avisar(f"👀 Señor, lleva 3 minutos en «{titulo[:50]}» y ahora toca {actual['titulo'].lower()}. "
+                      "Volvamos; si se repite, bloqueo las distracciones.",
+                      [[_b("🔒 Bloquear ya", actual["id"], "bloquear"), _b("👍 Ya vuelvo", actual["id"], "nada")]],
+                      tipo="procrastinacion")
+    else:
+        from . import modes_service
+        if not modes_service.estado().get("activo"):
+            r = await _bloquear(actual, ahora)
+            await _avisar(f"🔒 Segunda distracción en {actual['titulo'].lower()}. {r}", [], tipo="procrastinacion")
+
+
+def botones_procrastinacion(bd_id: int) -> list:
+    return [[_b("▶️ Ya empecé", bd_id, "empezar"), _b("⏰ 15 min más", bd_id, "posponer")],
+            [_b("🔒 Bloquear todo", bd_id, "bloquear"), _b("🕘 Mover", bd_id, "mover"), _b("✖️ Omitir", bd_id, "omitir")]]
 
 
 async def _ofrecer_grabar_reunion(ahora: datetime):
@@ -235,31 +320,32 @@ async def _ofrecer_grabar_reunion(ahora: datetime):
         clave = f"reunion_ofrecida:{ahora.date().isoformat()}:{ini}"
         if -1 <= ini - m_ahora <= 1 and not pdb.ajuste(clave):
             pdb.guardar_ajuste(clave, True)
-            await _avisar(f"🎙️ Señor, empieza su reunión de las {ini // 60:02d}:{ini % 60:02d}. ¿La grabo para "
+            await _avisar(f"🎙️ Señor, empieza su reunión de las {_h12(f'{ini // 60:02d}:{ini % 60:02d}')}. ¿La grabo para "
                           "hacer el acta? (o diga «Jarvis, reunión»)",
                           [[{"texto": "🔴 Grabar", "data": "reu:grabar"}, {"texto": "No", "data": "nada"}]],
                           tipo="checkin")
 
 
 PREAVISO_MIN = 5
-SIN_PREAVISO = {"despertar", "verificacion", "plan_semanal", "cama", "biblia"}
-ESPECIALES = {"despertar", "verificacion", "plan_semanal", "cama"}
+SIN_PREAVISO = {"despertar", "verificacion", "plan_semanal", "cama", "biblia", "trabajo", "loza", "revision"}
+ESPECIALES = {"despertar", "verificacion", "plan_semanal", "cama", "revision"}
 
 
 async def _aviso_especial(b: dict, ahora: datetime, inicio: datetime):
     """Despertar, verificación nocturna, hora de la cama y plan semanal tienen su propio mensaje."""
     from . import planificador as plan
     clave = b["clave"]
-    if clave == "plan_semanal":
-        _actualizar(b["id"], avisos=2, estado="hecho")          # lo hace el job del domingo
+    if clave in ("plan_semanal", "revision"):
+        _actualizar(b["id"], avisos=2, estado="hecho")          # los hacen los jobs (dom 8:30 p. m. y 8:00 p. m.)
         return
     if clave == "despertar":
         if b.get("verificado"):
             return
         if b["avisos"] == 0:
             _actualizar(b["id"], avisos=1)
-            await _avisar(f"⏰ Buenos días, señor. Son las {b['hora']}. Pies al piso, abra la cortina y tómese "
-                          "el vaso de agua. ¿Ya está en pie?", plan.botones_despertar(b["id"]), tipo="checkin")
+            await _avisar(f"⏰ Buenos días, señor. Son las {_h12(b['hora'])}. Pies al piso, abra la cortina y tómese "
+                          "el vaso de agua. ¿Ya está en pie? (o dígame «acabo de despertarme»)",
+                          plan.botones_despertar(b["id"]), tipo="checkin")
         elif b["avisos"] == 1 and ahora >= inicio + timedelta(minutes=10):
             _actualizar(b["id"], avisos=2)
             await _avisar("⏰ Señor, siguen pasando los minutos. Levántese ya: la mañana que gane ahora es la "
@@ -280,7 +366,7 @@ async def _aviso_especial(b: dict, ahora: datetime, inicio: datetime):
     if clave == "cama":
         if b["avisos"] == 0:
             _actualizar(b["id"], avisos=2, estado="iniciado")
-            await _avisar("🛏️ Son las 21:30, señor: hora de ir a la cama. Celular a cargar FUERA del cuarto y libro en "
+            await _avisar("🛏️ Son las 9:30 p. m., señor: hora de ir a la cama. Celular a cargar FUERA del cuarto y libro en "
                           "mano, aunque sea una página. La victoria de mañana empieza ahora.",
                           [[{"texto": "📵 Celular fuera, a leer", "data": "dormir"}]], tipo="checkin")
 
@@ -332,6 +418,13 @@ async def accion(bd_id: int, accion_: str, origen: str = "telegram", hora: str |
     if accion_ == "empezar":
         return await _iniciar(b, b["duracion"], origen)
 
+    if accion_ == "bloquear":
+        r = await _bloquear(b, pdb.ahora())
+        return {"respuesta": f"🔒 {r} A darle con {b['titulo'].lower()}, señor.", "accion": None}
+
+    if accion_ == "nada":
+        return {"respuesta": "👍", "accion": None}
+
     if accion_ == "corta":
         corta = _corta(b)
         r = await _iniciar(b, corta, origen)
@@ -360,9 +453,9 @@ async def accion(bd_id: int, accion_: str, origen: str = "telegram", hora: str |
     if accion_ == "posponer":
         nueva = _hhmm(pdb.ahora() + timedelta(minutes=POSPONER_MIN))
         _actualizar(bd_id, estado="pospuesto", hora=nueva, avisos=0, posposiciones=b["posposiciones"] + 1)
-        texto = f"⏰ Listo, te recuerdo a las {nueva}."
+        texto = f"⏰ Listo, le recuerdo a las {_h12(nueva)}."
         if b["posposiciones"] + 1 >= 2:
-            texto += " Ojo: ya lo pospusiste dos veces. ¿Y si a las " + nueva + " haces solo la versión corta?"
+            texto += " Ojo: ya lo pospuso dos veces. ¿Y si a las " + _h12(nueva) + " hace solo la versión corta?"
         return {"respuesta": texto, "accion": None}
 
     if accion_ == "mover":
@@ -375,7 +468,7 @@ async def accion(bd_id: int, accion_: str, origen: str = "telegram", hora: str |
         if b.get("evento_id"):
             from . import planificador
             asyncio.create_task(planificador.sincronizar_eventos([bd_id]))
-        return {"respuesta": f"🔄 {b['titulo']} movido a las {nueva}. Ahí te aviso.", "accion": None}
+        return {"respuesta": f"🔄 {b['titulo']} movido a las {_h12(nueva)}. Ahí le aviso.", "accion": None}
 
     if accion_ == "cambiar":
         candidatos = [p for p in obj.prioridades_hoy(limite=8)
@@ -445,7 +538,7 @@ def plan_del_dia_texto() -> str:
         partes.append("🎯 Para no atrasarte, hoy conviene:\n" + "\n".join(f"  • {p['sugerencia']}" for p in prios))
     bloques = [b for b in _visibles(bloques_de()) if b["estado"] in ("pendiente", "pospuesto", "reprogramado")]
     if bloques:
-        partes.append("🗓️ Tu horario:\n" + "\n".join(f"  • {b['hora']} {b['titulo']} ({b['duracion']} min)" for b in bloques))
+        partes.append("🗓️ Su horario:\n" + "\n".join(f"  • {_h12(b['hora'])} {b['titulo']} ({b['duracion']} min)" for b in bloques))
     return "\n\n".join(partes)
 
 

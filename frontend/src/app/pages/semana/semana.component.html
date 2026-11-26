@@ -30,17 +30,27 @@
   @if (cargando()) {
     <p class="cargando">Cargando su semana…</p>
   } @else {
-    <!-- Verificación de hoy -->
-    @if (checklist(); as c) {
-      <section class="tarjeta verificacion">
-        <div class="sec-head">
-          <h3>✅ Verificación de hoy</h3>
-          @if (c.completo) {
-            <span class="chip ok">Completa</span>
-          }
-        </div>
+    <!-- Cumplimiento por día -->
+    <section class="tarjeta verificacion">
+      <div class="sec-head">
+        <h3>✅ Cumplimiento</h3>
+        @if (checklist()?.completo && checklist()?.items?.length) {
+          <span class="chip ok">Completo</span>
+        }
+      </div>
+      <div class="dias-tabs">
+        @for (d of diasCumplimiento(); track d) {
+          <button
+            [class.activo]="d === diaCumplimiento()"
+            (click)="elegirDia(d)"
+          >
+            {{ fechaCorta(d) }}
+          </button>
+        }
+      </div>
+      @if (checklist(); as c) {
         @if (!c.items.length) {
-          <p class="tenue">Hoy no hay nada por verificar.</p>
+          <p class="tenue">Ese día no hay nada por marcar.</p>
         }
         <ul class="items">
           @for (i of c.items; track i.id) {
@@ -49,16 +59,19 @@
               [class.fallo]="i.verificado === 'no'"
             >
               <span class="emoji">{{ i.emoji }}</span>
-              <span class="nombre"
-                >{{ i.titulo }} <small>{{ i.hora }}</small></span
-              >
+              <span class="nombre">
+                <strong class="obj">{{ i.titulo }}</strong>
+                @if (i.racha && i.racha >= 2) {
+                  <span class="racha">🔥 {{ i.racha }} días</span>
+                }
+              </span>
               <div class="botones">
                 <button
                   [class.activo]="i.verificado === 'si'"
                   (click)="verificar(i, 'si')"
-                  title="Hecho"
+                  title="Sí"
                 >
-                  ✅
+                  SÍ
                 </button>
                 <button
                   [class.activo]="i.verificado === 'parcial'"
@@ -72,14 +85,14 @@
                   (click)="verificar(i, 'no')"
                   title="No"
                 >
-                  ❌
+                  NO
                 </button>
               </div>
             </li>
           }
         </ul>
-      </section>
-    }
+      }
+    </section>
 
     @if (resumen(); as r) {
       <!-- Puntaje, logros y mensajes -->
@@ -138,8 +151,8 @@
             @for (d of r.despertares; track d.fecha) {
               <li [class]="claseDespertar(d.meta, d.real)">
                 <span>{{ fechaCorta(d.fecha) }}</span>
-                <span>meta {{ d.meta }}</span>
-                <span>{{ d.real || "—" }}</span>
+                <span>meta {{ h12(d.meta) }}</span>
+                <span>{{ d.real ? h12(d.real) : "—" }}</span>
                 <span class="dif">{{ diferencia(d.meta, d.real) }}</span>
               </li>
             }
@@ -178,7 +191,7 @@
                 [class.fallo]="b.verificado === 'no'"
                 [class.ahora]="esAhora(b)"
               >
-                <span class="hora">{{ b.hora }}</span>
+                <span class="hora">{{ h12(b.hora) }}</span>
                 <span>{{ b.emoji }} {{ b.titulo }}</span>
               </div>
             }

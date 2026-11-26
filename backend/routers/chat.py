@@ -18,7 +18,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
 from ..services import (ai_service, bienestar_service, crecimiento_service, metricas, modes_service, music_service,
-                        actas_service, finanzas_atajos, identidad, pc_atajos, personas_service, dichos, actividades_gba, registro_rapido, reunion_service,
+                        actas_service, finanzas_atajos, identidad, pc_atajos, personas_service, dichos, actividades_gba, horario_atajos, registro_rapido, reunion_service,
                         voz_service)
 
 from ..services import pc_puente
@@ -47,6 +47,7 @@ ATAJOS = [
     ("actas", actas_service.manejar),
     ("lecturas", crecimiento_service.manejar),
     ("modos", modes_service.manejar),
+    ("horario", horario_atajos.manejar),       # «acabo de despertarme» · «comenzaré con inglés» · «mañana no trabajo»
     ("musica", music_service.manejar),
 ]
 
@@ -63,9 +64,9 @@ class ChatRequest(BaseModel):
 
 def _separar_voz(r: dict) -> dict:
     """Las [etiquetas] de voz van solo en "voz"; el texto del chat y de Telegram sale limpio."""
-    texto = r.get("respuesta") or ""
+    texto = _re.sub(r"(\bm)\.\.", r"\1.", r.get("respuesta") or "")    # «7:30 a. m..» → «7:30 a. m.»
     if not voz_service.tiene_etiquetas(texto):
-        return r
+        return {**r, "respuesta": texto} if "respuesta" in r else r
     return {**r, "respuesta": voz_service.quitar_etiquetas(texto), "voz": r.get("voz") or texto}
 
 

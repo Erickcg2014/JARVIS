@@ -360,6 +360,17 @@ async def cmd_olvidar(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
 
 # ── Música ──────────────────────────────────────────────────
 
+def _cb(data: str) -> str:
+    """Telegram acepta máximo 64 bytes por botón: lo largo («chat:programar … a las 11:30») se guarda aparte."""
+    if len(data.encode("utf-8")) <= 64:
+        return data
+    import hashlib
+    from . import productividad_db as _pdb
+    clave = hashlib.sha1(data.encode("utf-8")).hexdigest()[:12]
+    _pdb.guardar_ajuste(f"boton:{clave}", data)
+    return f"chat:#{clave}"
+
+
 def _teclado_reproduccion(url: str) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([
         [InlineKeyboardButton("▶️ Abrir en el celular", url=url)],
@@ -386,7 +397,7 @@ def _teclado(botones: list | None) -> InlineKeyboardMarkup | None:
     if not botones:
         return None
     return InlineKeyboardMarkup([[InlineKeyboardButton(b["texto"], url=b["url"]) if b.get("url")
-                                  else InlineKeyboardButton(b["texto"], callback_data=b["data"][:64]) for b in fila]
+                                  else InlineKeyboardButton(b["texto"], callback_data=_cb(b["data"])) for b in fila]
                                  for fila in botones])
 
 
@@ -725,7 +736,12 @@ async def on_chat_button(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         await q.answer("⛔ Privado"); return
     await q.answer()
     await q.edit_message_reply_markup(None)
-    r = await _chat_full(update.effective_chat.id, q.data.split(":", 1)[1])
+    texto = q.data.split(":", 1)[1]
+    if texto.startswith("#"):                             # botón largo guardado aparte
+        from . import productividad_db as _pdb
+        completo = _pdb.ajuste(f"boton:{texto[1:]}") or ""
+        texto = completo.split(":", 1)[1] if completo.startswith("chat:") else completo
+    r = await _chat_full(update.effective_chat.id, texto)
     await _responder_accion(update, r["respuesta"], r["accion"])
 
 

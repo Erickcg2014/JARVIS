@@ -1,19 +1,21 @@
 """
-backend/services/planificador.py — Horario automático de Jarvis (Fase 12)
+backend/services/planificador.py — Horario automático de Jarvis (Fase 12 · horario v3, nov 2026)
 
 Cómo funciona
-  1. PLANTILLA (backend/data/plantilla_horario.json): anclas fijas (despertar, Biblia, misa, cama…)
-     y actividades flexibles con ventanas y días preferidos (gimnasio, inglés, DataCamp…).
-  2. Cada domingo a las 20:30 (o al pedirlo) Jarvis arma la semana de lunes a domingo: pone las
-     anclas, lee cuándo estás ocupado en el calendario del trabajo y acomoda lo flexible en los huecos.
-     Escribe todo en Google Calendar (calendario «Jarvis») y en la tabla bloques_dia.
-  3. Cada 5 minutos revisa el calendario del trabajo: si aparece una reunión encima de un bloque, lo
+  1. PLANTILLA (backend/data/plantilla_horario.json): el día completo, desde que se levanta hasta que se acuesta:
+     despertar → desayuno → cicla o trote (mar–jue) → ducha → Biblia → inglés → bloques de trabajo (con las
+     reuniones de GBA adentro) → almuerzo 1 p. m. (12 m. si hay reunión a la 1) y loza → gimnasio (L/Mi/V
+     4:15 p. m.) → DataCamp / aprendizaje → huecos (descanso o estudio) → noche.
+  2. Cada noche:  8:00 p. m. horario de mañana para revisarlo (y objetivos de la semana, gimnasio temprano…)
+                  9:00 p. m. cumplimiento del día (SÍ / NO por objetivo, con rachas)
+                 10:00 p. m. lo guarda en Google Calendar (calendario «Jarvis»).
+  3. Durante el día: «acabo de despertarme», «comenzaré con inglés», «voy a aprovechar para…»,
+     «mañana no trabajo»; y lo demás por voz/Telegram con la herramienta editar_horario.
+  4. Cada 5 minutos revisa el calendario del trabajo: si aparece una reunión encima de un bloque, lo
      mueve; si se cancela una, propone adelantar algo.
-  4. Cada noche (21:00) llega la verificación: ✅ / ½ / ❌ por cada actividad. Lo que no verifiques
-     queda «sin verificar»: el plan sigue igual y Jarvis te lo recuerda.
-  5. NIVELES: arrancas en ~60 % de tu meta. Dos semanas ≥85 % → sube un paso. Dos semanas <50 % → baja.
-  6. PERIODOS: vacaciones (sin trabajo, se mantienen los objetivos), descanso (solo lo esencial) y
-     festivos de Colombia (horario de fin de semana).
+  5. NIVELES: inglés, DataCamp y aprendizaje suben o bajan según el cumplimiento de cada semana.
+  6. PERIODOS: vacaciones, descanso, festivos, días sin trabajo y, al terminar el contrato con GBA, vacaciones.
+  Todas las horas se muestran en formato 12 h (h12).
 """
 import asyncio
 import json
@@ -25,7 +27,7 @@ from . import productividad_db as pdb
 
 DATA = Path(__file__).resolve().parents[1] / "data"
 ARCHIVO_PLANTILLA = DATA / "plantilla_horario.json"
-VERSION_PLANTILLA = 2
+VERSION_PLANTILLA = 3
 PASO = 15                         # minutos entre intentos al buscar hueco
 COLCHON = 10                      # minutos libres antes y después de una reunión
 
@@ -54,48 +56,50 @@ REGLAS_NIVEL = {
 
 PLANTILLA = {
     "version": VERSION_PLANTILLA,
+    # Rutina de la mañana (en orden, desde que se levanta). Martes a jueves lleva cicla o trote.
+    "manana": ["desayuno", "cicla_trote", "ducha", "biblia"],
+    # Jornada laboral (disponibilidad del contrato con GBA)
+    "trabajo": {"inicio": "08:00", "fin": {"0": "16:00", "1": "16:00", "2": "16:00", "3": "16:00", "4": "14:00"},
+                "bloque_max": 120, "pausa": 10},
+    "almuerzo": {"hora": "13:00", "alterna": "12:00", "duracion": 30},
     "actividades": [
         {"clave": "despertar", "titulo": "Despertar", "emoji": "⏰", "tipo": "ancla", "dias": [0, 1, 2, 3, 4, 5, 6],
-         "hora": "nivel:despertar", "duracion": 5, "objetivo": "Despertar a la hora", "verificar": "inicio",
+         "duracion": 5, "objetivo": "Despertar a la hora", "verificar": "inicio", "color": "salud", "esencial": True},
+        {"clave": "desayuno", "titulo": "Desayuno", "emoji": "🍳", "tipo": "rutina", "duracion": 20,
          "color": "salud", "esencial": True},
-        {"clave": "trote", "titulo": "Trote", "emoji": "🏃", "tipo": "ancla", "dias": [1, 3], "hora": "07:00",
-         "duracion": 30, "objetivo": "Trotar", "verificar": "noche", "color": "ejercicio",
-         "minima": "15 min de trote o caminata rápida"},
-        {"clave": "biblia", "titulo": "Biblia y oración", "emoji": "📖", "tipo": "ancla", "dias": [0, 1, 2, 3, 4, 5, 6],
-         "hora": "despertar+5", "duracion": 10, "objetivo": "Lectura bíblica / oración", "verificar": "noche",
-         "color": "fe", "esencial": True, "minima": "Un versículo y un padrenuestro"},
+        {"clave": "cicla_trote", "titulo": "Cicla o trote", "emoji": "🚴", "tipo": "rutina", "dias": [1, 2, 3],
+         "duracion": 20, "objetivo": "Trote o cicla", "verificar": "noche", "color": "ejercicio",
+         "modo": "ejercicio", "minima": "10 min de cicla"},
+        {"clave": "ducha", "titulo": "Ducha", "emoji": "🚿", "tipo": "rutina", "duracion": 15, "color": "salud",
+         "esencial": True},
+        {"clave": "biblia", "titulo": "Biblia y oración", "emoji": "📖", "tipo": "rutina", "duracion": 10,
+         "objetivo": "Lectura bíblica / oración", "verificar": "noche", "color": "fe", "esencial": True,
+         "minima": "Un versículo y un padrenuestro"},
+        {"clave": "trabajo", "titulo": "Bloque de trabajo", "emoji": "💼", "tipo": "trabajo", "color": "sistema",
+         "verificar": "noche", "objetivo": None},
+        {"clave": "almuerzo_comer", "titulo": "Almuerzo", "emoji": "🍽️", "tipo": "comida", "color": "familia",
+         "esencial": True},
+        {"clave": "loza", "titulo": "Lavar la loza", "emoji": "🧽", "tipo": "comida", "duracion": 30,
+         "objetivo": "Lavar la losa", "verificar": "noche", "color": "hogar"},
         {"clave": "ingles", "titulo": "Inglés", "emoji": "🇬🇧", "tipo": "flexible", "dias": [0, 1, 2, 3, 4, 5, 6],
          "duracion": "nivel:ingles", "objetivo": "Inglés", "verificar": "noche", "color": "estudio", "modo": "estudio",
-         "ventanas": {"laboral": [["08:00", "12:00"], ["13:00", "17:00"], ["20:00", "21:00"]],
-                      "finde": [["10:30", "12:30"], ["15:00", "19:00"]]},
-         "preferida": {"laboral": "08:00", "finde": "10:30"}, "minima": "10 min de inglés", "esencial": True},
+         "minima": "10 min de inglés", "esencial": True},
+        {"clave": "almuerzo", "titulo": "Ayudar a mamá con el almuerzo", "emoji": "🍲", "tipo": "semanal", "veces": 2,
+         "dias_pref": [4, 5], "dias_respaldo": [0, 1, 2, 3, 6], "duracion": 90, "antes_del_almuerzo": True,
+         "objetivo": "Ayudar con el almuerzo", "verificar": "noche", "color": "familia",
+         "minima": "30 min ayudando a picar o servir"},
         {"clave": "gimnasio", "titulo": "Gimnasio", "emoji": "🏋️", "tipo": "semanal", "veces": 3,
          "dias_pref": [0, 2, 4], "dias_respaldo": [1, 3, 5], "duracion": 120, "objetivo": "Gimnasio",
-         "verificar": "noche", "color": "ejercicio", "modo": "ejercicio",
-         "ventanas": {"laboral": [["15:00", "18:00"], ["08:00", "10:00"]], "finde": [["15:00", "18:00"]]},
-         "preferida": {"laboral": "15:00", "finde": "15:00"},
+         "verificar": "noche", "color": "ejercicio", "modo": "ejercicio", "hora": "16:15",
          "plan_b": "30 min de trote o rutina en casa", "minima": "30 min de trote o rutina en casa"},
         {"clave": "datacamp", "titulo": "DataCamp", "emoji": "📊", "tipo": "semanal", "veces": "nivel:datacamp",
-         "dias_pref": [0, 1, 2, 4], "dias_respaldo": [3, 5], "duracion": 60, "objetivo": "DataCamp",
-         "verificar": "noche", "color": "estudio", "modo": "estudio",
-         "ventanas": {"laboral": [["20:00", "21:00"], ["09:00", "17:00"]], "finde": [["10:30", "12:30"]]},
-         "preferida": {"laboral": "20:00", "finde": "10:30"}, "minima": "1 ejercicio de DataCamp"},
+         "dias_pref": [0, 1, 2, 3, 4, 5], "dias_respaldo": [6], "duracion": 60, "objetivo": "DataCamp",
+         "verificar": "noche", "color": "estudio", "modo": "estudio", "minima": "1 ejercicio de DataCamp"},
         {"clave": "versatil", "titulo": "Aprendizaje: {tema}", "emoji": "🧠", "tipo": "semanal",
-         "veces": "nivel:versatil", "dias_pref": [5, 6, 3], "dias_respaldo": [4], "duracion": 60,
+         "veces": "nivel:versatil", "dias_pref": [5, 6, 3, 1], "dias_respaldo": [0, 2, 4], "duracion": 60,
          "objetivo": "Aprender algo nuevo", "verificar": "noche", "color": "crecimiento", "modo": "estudio",
-         "ventanas": {"laboral": [["20:00", "21:00"]], "finde": [["16:00", "19:00"]]},
-         "preferida": {"laboral": "20:00", "finde": "16:00"}, "minima": "15 min del tema"},
-        {"clave": "almuerzo", "titulo": "Ayudar con el almuerzo", "emoji": "🍲", "tipo": "semanal", "veces": 2,
-         "dias_pref": [0, 1, 2, 3, 4], "dias_respaldo": [5], "duracion": 90, "objetivo": "Ayudar con el almuerzo",
-         "verificar": "noche", "color": "familia", "requiere_libre": True, "ventana_estricta": True,
-         "ventanas": {"laboral": [["10:00", "12:00"]], "finde": [["10:30", "12:00"]]},
-         "preferida": {"laboral": "10:00", "finde": "10:30"}, "minima": "30 min ayudando a picar o servir"},
-        {"clave": "loza", "titulo": "Lavar la loza", "emoji": "🧽", "tipo": "semanal", "veces": 4,
-         "dias_pref": [0, 1, 2, 4], "dias_respaldo": [5, 6, 3], "duracion": 15, "objetivo": "Lavar la losa",
-         "verificar": "noche", "color": "hogar",
-         "ventanas": {"laboral": [["13:30", "14:30"], ["19:30", "20:00"]], "finde": [["13:30", "14:30"]]},
-         "preferida": {"laboral": "13:30", "finde": "13:30"}},
-        {"clave": "aseo_sencillo", "titulo": "Aseo sencillo", "emoji": "🧹", "tipo": "ancla", "dias": [2],
+         "minima": "15 min del tema"},
+        {"clave": "aseo_sencillo", "titulo": "Aseo", "emoji": "🧹", "tipo": "ancla", "dias": [2],
          "hora": "18:30", "duracion": 30, "objetivo": "Aseo", "verificar": "noche", "color": "hogar"},
         {"clave": "aseo_general", "titulo": "Aseo general", "emoji": "🧹", "tipo": "ancla", "dias": [5],
          "hora": "08:30", "duracion": 120, "objetivo": "Aseo", "verificar": "noche", "color": "hogar"},
@@ -107,14 +111,19 @@ PLANTILLA = {
          "duracion": 20, "objetivo": "Sacar a Sacha", "verificar": "noche", "color": "hogar"},
         {"clave": "familia", "titulo": "Tiempo en familia", "emoji": "👨‍👩‍👦", "tipo": "lista", "dias": [5, 6],
          "objetivo": "Familia y amigos", "verificar": "noche", "color": "familia"},
-        {"clave": "verificacion", "titulo": "Verificación del día", "emoji": "✅", "tipo": "ancla",
-         "dias": [0, 1, 2, 3, 4, 5, 6], "hora": "21:00", "duracion": 10, "color": "sistema", "esencial": True},
-        {"clave": "plan_semanal", "titulo": "Resumen y plan de la semana", "emoji": "🗓️", "tipo": "ancla",
+        {"clave": "revision", "titulo": "Revisar el horario de mañana", "emoji": "🗓️", "tipo": "ancla",
+         "dias": [0, 1, 2, 3, 4, 5, 6], "hora": "20:00", "duracion": 10, "color": "sistema", "esencial": True},
+        {"clave": "plan_semanal", "titulo": "Resumen de la semana", "emoji": "📈", "tipo": "ancla",
          "dias": [6], "hora": "20:30", "duracion": 20, "color": "sistema", "esencial": True, "sin_aviso": True},
+        {"clave": "verificacion", "titulo": "Cumplimiento del día", "emoji": "✅", "tipo": "ancla",
+         "dias": [0, 1, 2, 3, 4, 5, 6], "hora": "21:00", "duracion": 10, "color": "sistema", "esencial": True},
         {"clave": "cama", "titulo": "A la cama: celular fuera y libro", "emoji": "🛏️", "tipo": "ancla",
          "dias": [0, 1, 2, 3, 4, 5, 6], "hora": "21:30", "duracion": "nivel:libro", "objetivo": "Leer un libro",
          "verificar": "manana", "color": "salud", "esencial": True, "minima": "Aunque sea una página"},
     ],
+    # Despertar por tipo de día
+    "despertar": {"laboral": "06:30", "vacaciones": "07:00", "sabado": "07:30", "festivo": "07:30",
+                  "domingo": "08:30", "descanso": "08:30", "libre": "07:00"},
 }
 
 PERIODOS_TIPOS = {"vacaciones": "Sin trabajo: se mantienen los objetivos (gimnasio también en la mañana)",
@@ -131,17 +140,21 @@ def plantilla() -> dict:
         print(f"⚠️ plantilla_horario.json tiene un error de formato: {e}. Uso la plantilla de fábrica.")
         return PLANTILLA
     if p.get("version", 1) < VERSION_PLANTILLA:
-        # v2: loza después del almuerzo (13:30) y almuerzo solo en días con la mañana libre
-        nuevas = {a["clave"]: a for a in PLANTILLA["actividades"]}
-        p["actividades"] = [nuevas[a["clave"]] if a["clave"] in ("loza", "almuerzo") else a for a in p["actividades"]]
-        p["version"] = VERSION_PLANTILLA
-        ARCHIVO_PLANTILLA.write_text(json.dumps(p, ensure_ascii=False, indent=2), encoding="utf-8")
-        print("🗓️ plantilla_horario.json actualizada (loza 13:30, almuerzo flexible)")
+        # v3: día completo (rutina de mañana, bloques de trabajo, almuerzo 1 p. m., huecos). Se reemplaza entera.
+        ARCHIVO_PLANTILLA.write_text(json.dumps(PLANTILLA, ensure_ascii=False, indent=2), encoding="utf-8")
+        print("🗓️ plantilla_horario.json actualizada a la versión 3 (día completo)")
+        return PLANTILLA
     return p
 
 
+MINIMOS_NIVEL = {"datacamp": 4, "versatil": 3}          # más estudio (pedido del señor, nov 2026)
+
+
 def niveles() -> dict:
-    return {**NIVELES_INICIALES, **(pdb.ajuste("niveles") or {})}
+    n = {**NIVELES_INICIALES, **(pdb.ajuste("niveles") or {})}
+    for k, v in MINIMOS_NIVEL.items():
+        n[k] = max(int(n.get(k, v)), v)
+    return n
 
 
 def tema_aprendizaje() -> str:
@@ -164,16 +177,36 @@ OBJETIVOS_NUEVOS = [
 def init():
     for col, tipo in [("clave", "TEXT"), ("tipo", "TEXT"), ("evento_id", "TEXT"), ("verificado", "TEXT DEFAULT ''"),
                       ("preaviso", "INTEGER DEFAULT 0"), ("emoji", "TEXT DEFAULT ''"), ("minima", "TEXT DEFAULT ''"),
-                      ("color", "TEXT DEFAULT ''"), ("origen", "TEXT DEFAULT ''"), ("hora_real", "TEXT")]:
+                      ("color", "TEXT DEFAULT ''"), ("origen", "TEXT DEFAULT ''"), ("hora_real", "TEXT"),
+                      ("fijo", "INTEGER DEFAULT 0"), ("verificar", "TEXT"), ("nota", "TEXT DEFAULT ''")]:
         try:
             pdb.ejecutar(f"ALTER TABLE bloques_dia ADD COLUMN {col} {tipo}")
         except Exception:
             pass                                     # ya existe
+    if pdb.ajuste("horario_v3_migrado") != 1:
+        _migrar_v3()
+        pdb.guardar_ajuste("horario_v3_migrado", 1)
     if pdb.ajuste("planificador_migrado") != 1:
         _migrar_objetivos()
         # El bloque fijo de inglés de la Fase 6.5 ahora lo maneja el planificador
         pdb.ejecutar("UPDATE bloques SET activo = 0 WHERE titulo = 'Inglés' AND hora = '08:00'")
         pdb.guardar_ajuste("planificador_migrado", 1)
+
+
+def _migrar_v3():
+    """Horario v3: «Trotar» pasa a «Trote o cicla» (martes a jueves) y se aseguran los objetivos semanales."""
+    trote = pdb.fila("SELECT id FROM objetivos WHERE nombre IN ('Trotar', 'Trote') AND activo = 1")
+    if trote and not pdb.fila("SELECT id FROM objetivos WHERE nombre = 'Trote o cicla'"):
+        obj.editar(trote["id"], nombre="Trote o cicla", meta=3,
+                   frases=["trote", "trotar", "fui a trotar", "cicla", "hice cicla", "bicicleta", "bici"])
+    for nombre, tipo, meta, cat, frases in [
+            ("Trote o cicla", "veces", 3, "ejercicio", ["trote", "trotar", "cicla", "bicicleta"]),
+            ("Gimnasio", "veces", 3, "ejercicio", ["gym", "gimnasio", "fui al gym"]),
+            ("DataCamp", "horas", 4, "estudio", ["datacamp", "data camp"]),
+            ("Aseo", "veces", 2, "hogar", ["aseo", "limpie", "hice aseo"])]:
+        if not pdb.fila("SELECT id FROM objetivos WHERE nombre = ?", (nombre,)):
+            obj.crear(nombre, tipo, meta, list(range(7)), cat, frases)
+    print("🗓️ Horario v3: objetivos semanales listos (trote o cicla, gimnasio, DataCamp, aseo)")
 
 
 def _migrar_objetivos():
@@ -225,17 +258,36 @@ def _festivo(d: date) -> str | None:
         return None
 
 
+def _fin_contrato() -> date | None:
+    try:
+        from .cuentas_cobro import config
+        return date.fromisoformat(config()["contrato"]["fin"])
+    except Exception:
+        return None
+
+
 def tipo_dia(d: date) -> str:
     dentro = [p for p in periodos() if p["desde"] <= d.isoformat() <= p["hasta"]]
     if dentro:                       # si se cruzan (descanso dentro de vacaciones) gana el más corto
         return min(dentro, key=lambda p: (date.fromisoformat(p["hasta"]) - date.fromisoformat(p["desde"])).days)["tipo"]
     if _festivo(d):
         return "festivo"
-    return {5: "sabado", 6: "domingo"}.get(d.weekday(), "laboral")
+    if d.weekday() >= 5:
+        return {5: "sabado", 6: "domingo"}[d.weekday()]
+    if pdb.ajuste(f"sin_trabajo:{d.isoformat()}"):
+        return "libre"               # «mañana no trabajo» (permiso, cumpleaños…)
+    fin = _fin_contrato()
+    if fin and d > fin:
+        return "vacaciones"          # terminó el contrato con GBA y no hay uno nuevo
+    return "laboral"
 
 
 def _es_finde(td: str) -> bool:
     return td in ("sabado", "domingo", "festivo", "descanso")
+
+
+def _sin_trabajo(td: str) -> bool:
+    return td != "laboral"
 
 
 # ════════════════════════════════════════════════════════════
@@ -256,16 +308,20 @@ def _libre(ocupado: list[tuple[int, int]], ini: int, fin: int) -> bool:
 
 
 def _hora_despertar(d: date, td: str) -> int:
-    base = _m(niveles()["despertar"])
-    if td in ("sabado", "festivo"):
-        return base + 30
-    if td == "domingo":
-        return base + 60
-    if td == "descanso":
-        return base + 60
-    if d.weekday() in (1, 3) and td in ("laboral", "vacaciones"):
-        return min(base, _m("06:45"))                # martes y jueves: trote a las 7
-    return base
+    tabla = plantilla().get("despertar") or PLANTILLA["despertar"]
+    return _m(tabla.get(td, tabla["laboral"]))
+
+
+def h12(hhmm: str | int | None) -> str:
+    """«13:30» → «1:30 p. m.» · «12:00» → «12:00 m.» · «07:05» → «7:05 a. m.»"""
+    if hhmm is None or hhmm == "":
+        return ""
+    m = hhmm if isinstance(hhmm, int) else _m(hhmm)
+    h, mi = divmod(m % (24 * 60), 60)
+    if h == 12 and mi == 0:
+        return "12:00 m."
+    sufijo = "a. m." if h < 12 else "p. m."
+    return f"{(h % 12) or 12}:{mi:02d} {sufijo}"
 
 
 def _valor(v, d: date, td: str):
@@ -318,84 +374,149 @@ def _hueco(ocupado, ventanas, duracion, preferida=None, desde_min=0, reuniones=N
     return None
 
 
+HUECO_ESTUDIO_MIN = 60          # hueco ≥ 60 min fuera del trabajo → espacio para estudiar
+HUECO_DESCANSO_MIN = 30         # 30–59 min → descanso (o estudio corto)
+ESTUDIO_EXTRA_MAX = 120         # máximo de estudio «extra» (huecos) por día
+VACACIONES_EXTRA = {"datacamp": 2, "versatil": 2}
+FIN_DEL_DIA = "20:00"           # a las 8 p. m. empieza la noche (revisión, cumplimiento, cama)
+
+
+def _hechos_antes(clave: str, desde: date) -> int:
+    """Veces que ya se hizo/planeó esa actividad esta semana antes de `desde` (para no pasarse de la meta)."""
+    lunes = lunes_de(desde)
+    if desde <= lunes:
+        return 0
+    f = pdb.fila("SELECT COUNT(*) AS n FROM bloques_dia WHERE clave = ? AND fecha >= ? AND fecha < ? "
+                 "AND estado NOT IN ('omitido', 'reemplazado')", (clave, lunes.isoformat(), desde.isoformat()))
+    return (f or {}).get("n", 0)
+
+
+def _fijos(desde: date, hasta: date) -> dict[str, list[dict]]:
+    """Lo que el señor agregó o ajustó a mano (no se toca al replanear)."""
+    res: dict[str, list[dict]] = {}
+    for f in pdb.filas("SELECT * FROM bloques_dia WHERE fecha BETWEEN ? AND ? AND (origen = 'extra' OR "
+                       "COALESCE(fijo, 0) = 1) AND estado NOT IN ('omitido', 'reemplazado')",
+                       (desde.isoformat(), hasta.isoformat())):
+        res.setdefault(f["fecha"], []).append(f)
+    return res
+
+
+def _libres(ocupado: list[tuple[int, int]], ini: int, fin: int) -> list[tuple[int, int]]:
+    """Tramos libres dentro de [ini, fin)."""
+    tramos, t = [], ini
+    for a, b in sorted(ocupado):
+        if b <= t or a >= fin:
+            continue
+        if a > t:
+            tramos.append((t, min(a, fin)))
+        t = max(t, b)
+    if t < fin:
+        tramos.append((t, fin))
+    return tramos
+
+
 def planear(desde: date, hasta: date, ocupado_trabajo: dict | None = None) -> list[dict]:
-    """Devuelve los bloques planeados (sin guardar). Determinista: misma entrada → mismo plan."""
-    acts = plantilla()["actividades"]
+    """Plan día por día, desde que se levanta hasta que se acuesta. Determinista: misma entrada → mismo plan.
+
+    Orden: rutina de la mañana → anclas → almuerzo y loza → ayudar con el almuerzo → bloques de trabajo
+    (con las reuniones de GBA adentro) → semanales (gimnasio, DataCamp, aprendizaje) → inglés → huecos."""
+    P = plantilla()
+    acts = {a["clave"]: a for a in P["actividades"]}
+    trabajo_cfg = P.get("trabajo") or PLANTILLA["trabajo"]
+    almuerzo_cfg = P.get("almuerzo") or PLANTILLA["almuerzo"]
     trabajo = ocupado_trabajo if ocupado_trabajo is not None else _ocupado_trabajo(desde, hasta)
     tema = tema_aprendizaje()
     dias = [desde + timedelta(days=i) for i in range((hasta - desde).days + 1)]
     tipos = {d: tipo_dia(d) for d in dias}
-    ocupado = {d: [] for d in dias}                                  # bloques de Jarvis
-    reuniones = {d: list(trabajo.get(d.isoformat(), [])) for d in dias}
+    fijos = _fijos(desde, hasta)
+    ocupado = {d: [(_m(f["hora"]), _m(f["hora"]) + f["duracion"]) for f in fijos.get(d.isoformat(), [])
+                   if f.get("tipo") not in ("lista", "reunion", "hueco")] for d in dias}
+    reuniones = {d: sorted(tuple(x) for x in trabajo.get(d.isoformat(), [])) for d in dias}
+    fin_manana: dict[date, int] = {}
+    almuerzo_ini: dict[date, int] = {}
     plan: list[dict] = []
 
-    def poner(a: dict, d: date, ini: int, dur: int, nota: str = ""):
-        plan.append({"fecha": d.isoformat(), "clave": a["clave"], "titulo": a["titulo"].replace("{tema}", tema),
+    def ya_fijo(d: date, clave: str) -> bool:
+        return any(f["clave"] == clave for f in fijos.get(d.isoformat(), []))
+
+    def poner(a: dict, d: date, ini: int, dur: int, nota: str = "", titulo: str | None = None,
+              verificar: str | None = "auto", ocupa: bool = True):
+        plan.append({"fecha": d.isoformat(), "clave": a["clave"], "titulo": (titulo or a["titulo"]).replace("{tema}", tema),
                      "emoji": a.get("emoji", ""), "hora": _hhmm(ini), "duracion": dur, "tipo": a["tipo"],
-                     "objetivo": a.get("objetivo"), "verificar": a.get("verificar"), "modo": a.get("modo"),
-                     "color": a.get("color", ""), "minima": a.get("minima", ""), "nota": nota})
-        if a["tipo"] != "lista" and dur:
+                     "objetivo": a.get("objetivo"),
+                     "verificar": a.get("verificar") if verificar == "auto" else verificar,
+                     "modo": a.get("modo"), "color": a.get("color", ""), "minima": a.get("minima", ""), "nota": nota})
+        if ocupa and a["tipo"] not in ("lista", "reunion", "hueco") and dur:
             ocupado[d].append((ini, ini + dur))
 
     def aplica(a: dict, d: date) -> bool:
         td = tipos[d]
         if td == "descanso" and not a.get("esencial"):
             return False
-        if a["clave"] == "aseo_general" and td != "sabado":
-            return False
-        return True
+        return not ya_fijo(d, a["clave"])
 
-    # 1) Anclas y lista
+    def hueco(d, ventanas, dur, pref=None, desde_min=0, con_reuniones=True):
+        return _hueco(ocupado[d], ventanas, dur, pref, desde_min, reuniones=reuniones[d] if con_reuniones else [])
+
+    def fin_trabajo(d: date) -> int:
+        return _m(trabajo_cfg["fin"].get(str(d.weekday()), "16:00")) if tipos[d] == "laboral" else 0
+
+    # 1) Despertar y rutina de la mañana · anclas · almuerzo y loza
     for d in dias:
         td = tipos[d]
-        desp = _hora_despertar(d, td)
-        for a in acts:
-            if a["tipo"] not in ("ancla", "lista") or d.weekday() not in a.get("dias", []) or not aplica(a, d):
+        t = _hora_despertar(d, td)
+        if aplica(acts["despertar"], d):
+            poner(acts["despertar"], d, t, 5, ocupa=False)
+        for clave in P.get("manana", PLANTILLA["manana"]):
+            a = acts.get(clave)
+            if not a or not aplica(a, d):
                 continue
-            if a["clave"] == "trote" and td not in ("laboral", "vacaciones"):
+            if clave == "cicla_trote" and (d.weekday() not in a.get("dias", []) or td not in ("laboral", "vacaciones", "libre")):
                 continue
-            if a["tipo"] == "lista":
-                poner(a, d, 0, 0)
-                continue
-            dur = _valor(a["duracion"], d, td)
-            if a["hora"] == "nivel:despertar":
-                ini = desp
-            elif a["hora"].startswith("despertar+"):
-                trote = d.weekday() in (1, 3) and td in ("laboral", "vacaciones")
-                ini = (_m("07:30") + 5) if trote else desp + int(a["hora"].split("+")[1])
-            else:
-                ini = _m(a["hora"])
-            poner(a, d, ini, dur)
+            dur = int(_valor(a["duracion"], d, td))
+            poner(a, d, t, dur)
+            t += dur
+        fin_manana[d] = t
+        for a in P["actividades"]:
+            if a["tipo"] in ("ancla", "lista") and a["clave"] != "despertar" and d.weekday() in a.get("dias", []) \
+                    and aplica(a, d):
+                if a["clave"] == "aseo_general" and td != "sabado":
+                    continue
+                if a["tipo"] == "lista":
+                    poner(a, d, 0, 0)
+                else:
+                    poner(a, d, _m(a["hora"]), int(_valor(a["duracion"], d, td)))
+        # Almuerzo a la 1 p. m. (a las 12 m. si hay reunión de GBA a la 1)
+        dur_alm = int(almuerzo_cfg["duracion"])
+        ini = _m(almuerzo_cfg["hora"])
+        if any(not _libre([r], ini, ini + dur_alm) for r in reuniones[d]):
+            ini = _m(almuerzo_cfg["alterna"])
+        almuerzo_ini[d] = ini
+        if aplica(acts["almuerzo_comer"], d):
+            poner(acts["almuerzo_comer"], d, ini, dur_alm)
+        if aplica(acts["loza"], d):
+            poner(acts["loza"], d, ini + dur_alm, int(acts["loza"]["duracion"]))
 
-    # 2) Semanales (gimnasio, DataCamp, aprendizaje, almuerzo, loza): antes que el inglés, que es más flexible
-    for a in acts:
-        if a["tipo"] != "semanal":
-            continue
+    def semanal(a: dict, ventanas_de, preferida_de=None):
+        """Reparte una actividad semanal en sus días preferidos (y de respaldo) sin pasarse de la meta."""
         veces = int(_valor(a["veces"], dias[0], tipos[dias[0]]))
-        # En semanas parciales (se arma un miércoles) se escala la meta
-        validos = [d for d in dias if aplica(a, d)]
-        if len(validos) < 7:
-            veces = round(veces * len(validos) / 7) if veces else 0
-        pref_dias = a.get("dias_pref", [])
-        orden = sorted([d for d in dias if d.weekday() in pref_dias], key=lambda d: pref_dias.index(d.weekday()))
-        if a.get("requiere_libre"):            # almuerzo: primero los días sin reuniones en la mañana
-            orden.sort(key=lambda d: sum(1 for x, y in reuniones[d] if x < _m("12:30") and y > _m("09:30")))
-        resp = a.get("dias_respaldo", [])
+        if any(tipos[d] in ("vacaciones", "libre") for d in dias):
+            veces += VACACIONES_EXTRA.get(a["clave"], 0)
+        veces -= _hechos_antes(a["clave"], dias[0])
+        veces -= sum(1 for d in dias if ya_fijo(d, a["clave"]))
+        veces -= sum(1 for p in plan if p["clave"] == a["clave"] and p.get("fecha"))   # p. ej. gimnasio temprano
+        pref, resp = a.get("dias_pref", []), a.get("dias_respaldo", [])
+        orden = sorted([d for d in dias if d.weekday() in pref], key=lambda d: pref.index(d.weekday()))
         orden += sorted([d for d in dias if d.weekday() in resp], key=lambda d: resp.index(d.weekday()))
         puestos = 0
         for d in orden:
             if puestos >= veces:
                 break
-            td = tipos[d]
             if not aplica(a, d) or any(p["fecha"] == d.isoformat() and p["clave"] == a["clave"] for p in plan):
                 continue
-            clase = "finde" if _es_finde(td) else "laboral"
-            ventanas = a["ventanas"][clase]
-            if a["clave"] == "gimnasio" and td == "vacaciones":
-                ventanas = [["08:00", "10:00"], *ventanas]
-            dur = _valor(a["duracion"], d, td)
-            pref = _m(a["preferida"][clase]) if a.get("preferida") else None
-            t = _hueco(ocupado[d], ventanas, dur, pref, _hora_despertar(d, td) + 20, reuniones=reuniones[d])
+            dur = int(_valor(a["duracion"], d, tipos[d]))
+            pref_t = preferida_de(d) if preferida_de else None
+            t = hueco(d, ventanas_de(d), dur, pref_t, fin_manana[d])
             if t is not None:
                 poner(a, d, t, dur)
                 puestos += 1
@@ -403,23 +524,116 @@ def planear(desde: date, hasta: date, ocupado_trabajo: dict | None = None) -> li
             plan.append({"fecha": None, "clave": a["clave"], "faltan": veces - puestos,
                          "titulo": a["titulo"].replace("{tema}", tema)})
 
-    # 3) Flexibles diarios (inglés): ocupa lo que quede libre
+    # 2) Ayudar a mamá con el almuerzo: la hora y media antes de almorzar (reemplaza trabajo esa mañana)
+    a = acts["almuerzo"]
+    semanal(a, lambda d: [[_hhmm(almuerzo_ini[d] - a["duracion"]), _hhmm(almuerzo_ini[d])]],
+            lambda d: almuerzo_ini[d] - a["duracion"])
+
+    # 3) Gimnasio temprano (vacaciones, día libre o si el señor lo aceptó en la revisión de la noche)
+    g = acts["gimnasio"]
+
+    def gym_ventanas(d):
+        td = tipos[d]
+        if td in ("vacaciones", "libre") or pdb.ajuste(f"gym_manana:{d.isoformat()}"):
+            return [["08:00", "12:00"], ["16:15", "19:00"]]
+        if _es_finde(td):
+            return [["09:00", "12:00"], ["15:00", "18:00"]]
+        return [[g.get("hora", "16:15"), "19:00"]]
+
+    def gym_pref(d):
+        td = tipos[d]
+        if td in ("vacaciones", "libre") or pdb.ajuste(f"gym_manana:{d.isoformat()}"):
+            return max(_m("08:00"), fin_manana[d])
+        return None if _es_finde(td) else _m(g.get("hora", "16:15"))
+
+    # 4) Bloques de trabajo: la jornada menos lo personal; las reuniones de GBA quedan dentro
+    gym_temprano = [d for d in dias if tipos[d] == "laboral" and pdb.ajuste(f"gym_manana:{d.isoformat()}")]
+    for d in gym_temprano:                       # el gimnasio de la mañana va antes que el trabajo
+        if aplica(g, d):
+            t = hueco(d, [["08:00", "12:00"]], g["duracion"], max(_m("08:00"), fin_manana[d]), fin_manana[d])
+            if t is not None:
+                poner(g, d, t, g["duracion"], nota="Gimnasio temprano (aceptado en la revisión)")
+    tw = acts["trabajo"]
+    for d in dias:
+        if tipos[d] != "laboral":
+            continue
+        quitar = pdb.ajuste(f"trabajo_quitar:{d.isoformat()}") or ""
+        ini, fin = max(_m(trabajo_cfg["inicio"]), fin_manana[d]), fin_trabajo(d)
+        tramos = _libres(ocupado[d], ini, fin)
+        if quitar == "manana":
+            tramos = [x for x in tramos if x[0] >= almuerzo_ini[d]]
+        elif quitar == "tarde":
+            tramos = [x for x in tramos if x[1] <= almuerzo_ini[d]]
+        elif quitar == "todo":
+            tramos = []
+        primero = True
+        for a_, b_ in tramos:
+            t = a_
+            while b_ - t >= 20:
+                dur = min(int(trabajo_cfg["bloque_max"]), b_ - t)
+                if 0 < (b_ - t) - dur < 30:          # no dejar un pedacito suelto al final
+                    dur = b_ - t
+                junto = [r for r in reuniones[d] if r[0] < t + dur and r[1] > t]
+                nota = ("Incluye reunión: " + ", ".join(f"{h12(x)}–{h12(y)}" for x, y in junto)) if junto else ""
+                poner(tw, d, t, dur, nota=nota, verificar="noche" if primero else None)
+                primero = False
+                t += dur + int(trabajo_cfg["pausa"])
+        for x, y in reuniones[d]:
+            poner({"clave": "reunion", "titulo": "Reunión GBA", "emoji": "📞", "tipo": "reunion", "color": "sistema"},
+                  d, x, y - x, ocupa=False)
+
+    # 5) Semanales fuera del trabajo
+    semanal(g, gym_ventanas, gym_pref)
+
+    def estudio_ventanas(d):
+        td = tipos[d]
+        if td == "laboral":
+            return [[_hhmm(fin_trabajo(d) + 15), FIN_DEL_DIA]]          # 15 min para cambiar de chip
+        if _es_finde(td):
+            return [["09:00", "12:30"], ["14:00", "19:30"]]
+        return [["08:00", "12:30"], ["14:00", "19:30"]]
+
+    for clave in ("datacamp", "versatil"):
+        semanal(acts[clave], estudio_ventanas)
+
+    # 6) Inglés: en la mañana después de la Biblia; si no alcanza, después del trabajo
+    ing = acts["ingles"]
+    for d in dias:
+        if d.weekday() not in ing.get("dias", []) or not aplica(ing, d):
+            continue
+        td = tipos[d]
+        dur = 10 if td == "descanso" else int(_valor(ing["duracion"], d, td))
+        t, dur_real = None, dur
+        if td == "laboral":
+            limite = max(_m(trabajo_cfg["inicio"]), fin_manana[d])
+            libre = [x for x in _libres(ocupado[d], fin_manana[d], limite) if x[0] == fin_manana[d]]
+            if libre and libre[0][1] - libre[0][0] >= 20:
+                t, dur_real = libre[0][0], min(dur, libre[0][1] - libre[0][0])
+            if t is None:
+                t = hueco(d, [[_hhmm(fin_trabajo(d) + 15), FIN_DEL_DIA]], dur, None, fin_manana[d])
+        else:
+            t = hueco(d, [[_hhmm(fin_manana[d]), "13:00"], ["14:00", FIN_DEL_DIA]], dur, fin_manana[d], fin_manana[d])
+        if t is None:
+            t = hueco(d, [[_hhmm(fin_manana[d]), "21:00"]], dur, None, fin_manana[d])
+        if t is not None:
+            poner(ing, d, t, dur_real)
+
+    # 7) Huecos: descanso o estudio (no se llenan todos)
     for d in dias:
         td = tipos[d]
-        for a in acts:
-            if a["tipo"] != "flexible" or d.weekday() not in a.get("dias", []) or not aplica(a, d):
-                continue
-            clase = "finde" if _es_finde(td) else "laboral"
-            dur = _valor(a["duracion"], d, td)
-            if td == "descanso":
-                dur = 10
-            pref = _m(a["preferida"][clase]) if a.get("preferida") else None
-            despierto = _hora_despertar(d, td) + 20             # nunca antes de levantarse y orar
-            t = _hueco(ocupado[d], a["ventanas"][clase], dur, pref, despierto, reuniones=reuniones[d])
-            if t is None:                                        # día lleno: cualquier hueco entre 7 y 21:30
-                t = _hueco(ocupado[d], [["07:00", "21:30"]], dur, None, despierto, reuniones=reuniones[d])
-            if t is not None:
-                poner(a, d, t, dur)
+        extra = 0
+        for x, y in _libres(ocupado[d] + [(a_ - COLCHON, b_ + COLCHON) for a_, b_ in reuniones[d]],
+                            fin_manana[d], _m(FIN_DEL_DIA)):
+            largo = y - x
+            umbral = 120 if td in ("sabado", "domingo", "festivo", "descanso") else HUECO_ESTUDIO_MIN
+            if largo >= umbral and extra < ESTUDIO_EXTRA_MAX:
+                dur = min(largo - 10, 90, ESTUDIO_EXTRA_MAX - extra)
+                poner({"clave": "hueco_estudio", "titulo": f"Espacio libre: estudio (DataCamp o {tema}) o descanso",
+                       "emoji": "📚", "tipo": "hueco", "color": "crecimiento"}, d, x, dur, verificar=None)
+                extra += dur
+            elif largo >= HUECO_DESCANSO_MIN:
+                poner({"clave": "hueco_descanso", "titulo": "Descanso", "emoji": "☕", "tipo": "hueco",
+                       "color": "salud"}, d, x, min(largo, 60), verificar=None)
 
     return sorted(plan, key=lambda p: (p["fecha"] or "9999", p["hora"] if p.get("hora") else "99:99"))
 
@@ -434,8 +648,8 @@ def _objetivo_id(nombre: str | None) -> int | None:
 def guardar(plan: list[dict], desde: date, hasta: date) -> dict:
     """Reemplaza lo planeado (pendiente) de esas fechas. Lo ya hecho o verificado se conserva."""
     viejos = pdb.filas("SELECT * FROM bloques_dia WHERE origen = 'plan' AND fecha BETWEEN ? AND ? "
-                       "AND estado IN ('pendiente', 'pospuesto', 'reprogramado') AND COALESCE(verificado, '') = ''",
-                       (desde.isoformat(), hasta.isoformat()))
+                       "AND estado IN ('pendiente', 'pospuesto', 'reprogramado') AND COALESCE(verificado, '') = '' "
+                       "AND COALESCE(fijo, 0) = 0", (desde.isoformat(), hasta.isoformat()))
     ahora = pdb.ahora()
     viejos = [v for v in viejos if not (v["fecha"] == ahora.date().isoformat() and v["hora"] <= ahora.strftime("%H:%M"))]
     eventos_borrar = [v["evento_id"] for v in viejos if v.get("evento_id")]
@@ -455,9 +669,11 @@ def guardar(plan: list[dict], desde: date, hasta: date) -> dict:
             continue                                     # no se planea en el pasado
         bid = pdb.ejecutar(
             "INSERT INTO bloques_dia (bloque_id, fecha, titulo, objetivo_id, hora, hora_plan, duracion, modo, "
-            "clave, tipo, emoji, minima, color, origen, verificado) VALUES (NULL,?,?,?,?,?,?,?,?,?,?,?,?, 'plan', '')",
+            "clave, tipo, emoji, minima, color, origen, verificado, verificar, nota) "
+            "VALUES (NULL,?,?,?,?,?,?,?,?,?,?,?,?, 'plan', '', ?, ?)",
             (p["fecha"], p["titulo"], _objetivo_id(p.get("objetivo")), p["hora"], p["hora"], p["duracion"],
-             p.get("modo"), p["clave"], p["tipo"], p.get("emoji", ""), p.get("minima", ""), p.get("color", "")))
+             p.get("modo"), p["clave"], p["tipo"], p.get("emoji", ""), p.get("minima", ""), p.get("color", ""),
+             p.get("verificar"), p.get("nota", "")))
         nuevos.append(bid)
     return {"nuevos": nuevos, "faltantes": faltantes, "eventos_borrar": eventos_borrar}
 
@@ -471,7 +687,7 @@ async def sincronizar_eventos(ids: list[int] | None = None, borrar: list[str] | 
             gcal.borrar_evento(e)
         for bid in ids or []:
             bd = pdb.fila("SELECT * FROM bloques_dia WHERE id = ?", (bid,))
-            if not bd or bd.get("tipo") == "lista":
+            if not bd or not _sincronizable(bd):
                 continue
             try:
                 eid = gcal.guardar_evento(bd)
@@ -485,6 +701,27 @@ async def sincronizar_eventos(ids: list[int] | None = None, borrar: list[str] | 
         print(f"⚠️ Sincronizando calendario: {e}")
 
 
+def _sincronizable(bd: dict) -> bool:
+    return bd.get("tipo") not in ("lista", "reunion") and bd.get("clave") not in ("hueco_descanso", "revision",
+                                                                                   "verificacion", "plan_semanal")
+
+
+def _toca_calendario(bid: int) -> bool:
+    bd = pdb.fila("SELECT fecha FROM bloques_dia WHERE id = ?", (bid,))
+    if not bd:
+        return False
+    return bd["fecha"] <= pdb.hoy().isoformat() or bool(pdb.ajuste(f"cal_guardado:{bd['fecha']}"))
+
+
+async def sincronizar_dia(fecha: date):
+    """Escribe en Google Calendar todo el día (lo hace a las 10 p. m. con el día siguiente)."""
+    ids = [f["id"] for f in pdb.filas("SELECT id FROM bloques_dia WHERE fecha = ? AND origen IN ('plan', 'extra') "
+                                      "AND estado NOT IN ('omitido', 'reemplazado')", (fecha.isoformat(),))]
+    pdb.guardar_ajuste(f"cal_guardado:{fecha.isoformat()}", True)
+    await sincronizar_eventos(ids)
+    return len(ids)
+
+
 async def armar_semana(desde: date | None = None, avisar: bool = True) -> str:
     """Arma (o rehace) desde `desde` hasta el domingo de esa semana."""
     hoy = pdb.hoy()
@@ -494,7 +731,10 @@ async def armar_semana(desde: date | None = None, avisar: bool = True) -> str:
     plan = planear(desde, hasta, trabajo)
     r = guardar(plan, desde, hasta)
     pdb.guardar_ajuste(f"ocupado:{hoy.isoformat()}", trabajo.get(hoy.isoformat(), []))
-    asyncio.create_task(sincronizar_eventos(r["nuevos"], r["eventos_borrar"]))
+    # Al calendario solo va lo de hoy y lo de días ya «guardados» (a las 10 p. m. se guarda el de mañana)
+    a_sincronizar = [bid for bid in r["nuevos"] if _toca_calendario(bid)]
+    asyncio.create_task(sincronizar_eventos(a_sincronizar, r["eventos_borrar"]))
+    pdb.guardar_ajuste("faltantes_semana", [{k: f[k] for k in ("clave", "titulo", "faltan")} for f in r["faltantes"]])
     texto = resumen_plan(desde, hasta, r["faltantes"])
     return texto
 
@@ -510,13 +750,13 @@ def resumen_plan(desde: date, hasta: date, faltantes: list | None = None) -> str
     while d <= hasta:
         del_dia = [f for f in filas if f["fecha"] == d.isoformat()]
         desp = next((f["hora"] for f in del_dia if f["clave"] == "despertar"), "—")
-        clave_txt = ", ".join(f"{f['emoji']}{f['hora']}" for f in del_dia if f["clave"] in claves)
+        clave_txt = ", ".join(f"{f['emoji']}{h12(f['hora'])}" for f in del_dia if f["clave"] in claves)
         td = tipo_dia(d)
         marca = {"festivo": " (festivo)", "vacaciones": " (vacaciones)", "descanso": " (descanso)"}.get(td, "")
-        lineas.append(f"{dias[d.weekday()]} {d:%d}{marca}: ⏰{desp} · {clave_txt or 'anclas'}")
+        lineas.append(f"{dias[d.weekday()]} {d:%d}{marca}: ⏰{h12(desp) if desp != '—' else desp} · {clave_txt or 'rutina'}")
         d += timedelta(days=1)
     n = niveles()
-    lineas.append(f"\n📈 Niveles: despertar {n['despertar']} · inglés {n['ingles']} min · DataCamp {n['datacamp']} h · "
+    lineas.append(f"\n📈 Niveles: inglés {n['ingles']} min · DataCamp {n['datacamp']} h · "
                   f"{tema_aprendizaje()} {n['versatil']} h · trote {n['trote']}×")
     for f in faltantes or []:
         lineas.append(f"⚠️ {f['titulo']}: faltaron {f['faltan']} hueco(s) por las reuniones. Le aviso si se libera algo.")
@@ -547,9 +787,9 @@ async def vigilar_calendario(notificar):
     liberadas = [x for x in previo if x not in actual and x[1] > ahora_m]
     movidos = []
 
-    pendientes = pdb.filas("SELECT * FROM bloques_dia WHERE fecha = ? AND origen = 'plan' AND tipo != 'ancla' "
-                           "AND tipo != 'lista' AND estado IN ('pendiente', 'pospuesto', 'reprogramado') ORDER BY hora",
-                           (hoy.isoformat(),))
+    pendientes = pdb.filas("SELECT * FROM bloques_dia WHERE fecha = ? AND origen = 'plan' AND tipo NOT IN "
+                           "('ancla', 'lista', 'trabajo', 'reunion', 'rutina', 'comida', 'hueco') "
+                           "AND estado IN ('pendiente', 'pospuesto', 'reprogramado') ORDER BY hora", (hoy.isoformat(),))
     for b in pendientes:
         ini = _m(b["hora"])
         if any(not _libre([(x - COLCHON, y + COLCHON)], ini, ini + b["duracion"]) for x, y in nuevas):
@@ -557,7 +797,7 @@ async def vigilar_calendario(notificar):
             if nueva is not None:
                 pdb.ejecutar("UPDATE bloques_dia SET hora = ?, estado = 'reprogramado', avisos = 0, preaviso = 0 "
                              "WHERE id = ?", (_hhmm(nueva), b["id"]))
-                movidos.append(f"{b['emoji']} {b['titulo']}: {b['hora']} → {_hhmm(nueva)}")
+                movidos.append(f"{b['emoji']} {b['titulo']}: {h12(b['hora'])} → {h12(nueva)}")
             elif (otro := await asyncio.to_thread(reubicar_en_semana, b)):
                 movidos.append(f"{b['emoji']} {b['titulo']}: hoy ya no cabe, lo pasé al {otro}")
             else:
@@ -569,77 +809,162 @@ async def vigilar_calendario(notificar):
         asyncio.create_task(sincronizar_eventos(ids))
     elif nuevas:
         await notificar("📅 Le agendaron una reunión nueva ("
-                        + ", ".join(f"{_hhmm(a)}–{_hhmm(b)}" for a, b in nuevas) + "). No choca con su plan.", None)
+                        + ", ".join(f"{h12(a)}–{h12(b)}" for a, b in nuevas) + "). No choca con su plan.", None)
     for a, b in liberadas:
         candidato = next((p for p in pendientes if _m(p["hora"]) > b and p["duracion"] <= (b - max(a, ahora_m))), None)
         if candidato:
-            await notificar(f"🟢 Se liberó de {_hhmm(max(a, ahora_m))} a {_hhmm(b)} (cancelaron una reunión). "
-                            f"¿Adelantamos {candidato['titulo']} (está a las {candidato['hora']})?",
-                            [[{"texto": f"⏩ Sí, a las {_hhmm(max(a, ahora_m))}",
+            await notificar(f"🟢 Se liberó de {h12(max(a, ahora_m))} a {h12(b)} (cancelaron una reunión). "
+                            f"¿Adelantamos {candidato['titulo']} (está a las {h12(candidato['hora'])})?",
+                            [[{"texto": f"⏩ Sí, a las {h12(max(a, ahora_m))}",
                                "data": f"blq:{candidato['id']}:mover:{_hhmm(max(a, ahora_m)).replace(':', '')}"},
                               {"texto": "No, así está bien", "data": "nada"}]])
         else:
-            await notificar(f"🟢 Se liberó de {_hhmm(max(a, ahora_m))} a {_hhmm(b)}. Buen momento para adelantar "
+            await notificar(f"🟢 Se liberó de {h12(max(a, ahora_m))} a {h12(b)}. Buen momento para adelantar "
                             "lo más atrasado de la semana.", None)
 
 
-def reubicar_en_semana(b: dict) -> str | None:
-    """Actividad semanal (almuerzo, gimnasio, DataCamp…) que hoy no cabe: la pasa a otro día de esta semana
-    con hueco libre (sin reuniones) en su ventana. Devuelve «jueves 10:00» o None."""
-    a = next((x for x in plantilla()["actividades"] if x["clave"] == b["clave"]), None)
-    if not a or a["tipo"] != "semanal":
-        return None
-    hoy = date.fromisoformat(b["fecha"])
-    domingo = lunes_de(hoy) + timedelta(days=6)
-    if hoy >= domingo:
-        return None
-    trabajo = _ocupado_trabajo(hoy + timedelta(days=1), domingo)
-    nombres = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"]
-    d = hoy + timedelta(days=1)
-    while d <= domingo:
-        td = tipo_dia(d)
-        ya = pdb.fila("SELECT id FROM bloques_dia WHERE fecha = ? AND clave = ? AND origen = 'plan'",
-                      (d.isoformat(), b["clave"]))
-        if not ya and (td != "descanso"):
-            filas = pdb.filas("SELECT id, clave, hora, duracion FROM bloques_dia WHERE fecha = ? AND tipo != 'lista' "
-                              "AND estado NOT IN ('omitido', 'reemplazado')", (d.isoformat(),))
-            # El inglés (flexible diario) cede su lugar y se reacomoda después
-            propios = [(_m(x["hora"]), _m(x["hora"]) + x["duracion"]) for x in filas if x["clave"] != "ingles"]
-            clase = "finde" if _es_finde(td) else "laboral"
-            pref = _m(a["preferida"][clase]) if a.get("preferida") else None
-            t = _hueco(propios, a["ventanas"][clase], b["duracion"], pref, _hora_despertar(d, td) + 20,
-                       trabajo.get(d.isoformat(), []))
-            if t is not None:
-                pdb.ejecutar("UPDATE bloques_dia SET fecha = ?, hora = ?, hora_plan = ?, estado = 'pendiente', "
-                             "avisos = 0, preaviso = 0 WHERE id = ?", (d.isoformat(), _hhmm(t), _hhmm(t), b["id"]))
-                for x in filas:
-                    if x["clave"] == "ingles" and not _libre([(t, t + b["duracion"])], _m(x["hora"]), _m(x["hora"]) + x["duracion"]):
-                        ing = next(y for y in plantilla()["actividades"] if y["clave"] == "ingles")
-                        otros = propios + [(t, t + b["duracion"])]
-                        ti = _hueco(otros, ing["ventanas"][clase], x["duracion"], None, _hora_despertar(d, td) + 20,
-                                    trabajo.get(d.isoformat(), []))
-                        if ti is not None:
-                            pdb.ejecutar("UPDATE bloques_dia SET hora = ?, hora_plan = ? WHERE id = ?",
-                                         (_hhmm(ti), _hhmm(ti), x["id"]))
-                return f"{nombres[d.weekday()]} {_hhmm(t)}"
+# ── Reprogramar: hoy, reemplazando algo, u otro día ──
+
+ESTUDIO = {"datacamp", "versatil", "ingles"}
+REEMPLAZABLES = {"hueco_estudio", "hueco_descanso", "datacamp", "versatil"}
+
+
+def _almuerzo_de(d: date) -> int:
+    f = pdb.fila("SELECT hora FROM bloques_dia WHERE fecha = ? AND clave = 'almuerzo_comer'", (d.isoformat(),))
+    return _m(f["hora"]) if f else _m("13:00")
+
+
+def ventanas_para(clave: str, d: date) -> list[list[str]]:
+    td = tipo_dia(d)
+    cfg = plantilla().get("trabajo") or PLANTILLA["trabajo"]
+    fin_t = _m(cfg["fin"].get(str(d.weekday()), "16:00")) if td == "laboral" else None
+    if clave == "almuerzo":
+        a = _almuerzo_de(d)
+        return [[_hhmm(a - 90), _hhmm(a)]]
+    if clave == "gimnasio":
+        if td in ("vacaciones", "libre"):
+            return [["08:00", "12:00"], ["16:15", "19:00"]]
+        return [["09:00", "12:00"], ["15:00", "18:00"]] if _es_finde(td) else [["16:15", "19:00"]]
+    if clave == "cicla_trote":
+        w = _hora_despertar(d, td)
+        return [[_hhmm(w), _hhmm(w + 120)], ["16:00", "19:00"]]
+    if fin_t is not None:                                  # día laboral: fuera de la jornada
+        return [[_hhmm(fin_t + 15), FIN_DEL_DIA]]
+    return [["08:00", "12:30"], ["14:00", FIN_DEL_DIA]]
+
+
+def _ocupado_dia(d: date, excluir: int | None = None, con_huecos: bool = False) -> list[tuple[int, int]]:
+    filas = pdb.filas("SELECT id, clave, tipo, hora, duracion FROM bloques_dia WHERE fecha = ? AND tipo NOT IN "
+                      "('lista', 'reunion') AND estado NOT IN ('omitido', 'reemplazado', 'hecho')", (d.isoformat(),))
+    return [(_m(f["hora"]), _m(f["hora"]) + f["duracion"]) for f in filas
+            if f["id"] != excluir and (con_huecos or f["tipo"] != "hueco")]
+
+
+def proponer(clave: str, duracion: int, desde_dia: date, excluir: int | None = None,
+             reuniones: dict | None = None) -> dict:
+    """Opciones para reprogramar: {"hoy": (fecha, min) | None, "reemplazar": {...} | None, "otro_dia": (fecha, min) | None}.
+    «hoy» = el día `desde_dia` (desde ahora si es hoy)."""
+    hoy = pdb.hoy()
+    ahora_m = pdb.ahora().hour * 60 + pdb.ahora().minute + 5
+    domingo = lunes_de(desde_dia) + timedelta(days=6)
+    if desde_dia >= domingo:
+        domingo = desde_dia + timedelta(days=7)
+    trabajo = reuniones if reuniones is not None else _ocupado_trabajo(desde_dia, domingo)
+    res = {"hoy": None, "reemplazar": None, "otro_dia": None}
+
+    def libre_en(d: date):
+        desde_min = ahora_m if d == hoy else 0
+        return _hueco(_ocupado_dia(d, excluir), ventanas_para(clave, d), duracion, None, desde_min,
+                      trabajo.get(d.isoformat(), []))
+
+    res["hoy"] = (desde_dia, t) if (t := libre_en(desde_dia)) is not None else None
+    if res["hoy"] is None:
+        # ¿Qué podría ceder su lugar ese día? (un hueco o un estudio adelantado)
+        progreso = {p["nombre"]: p for p in obj.progreso_semana(desde_dia)}
+        ventanas = [(_m(a), _m(b)) for a, b in ventanas_para(clave, desde_dia)]
+        reemplazables = REEMPLAZABLES | ({"trabajo"} if clave in ("almuerzo", "gimnasio") else set())
+        for f in pdb.filas("SELECT * FROM bloques_dia WHERE fecha = ? AND estado IN ('pendiente', 'reprogramado') "
+                           "ORDER BY hora", (desde_dia.isoformat(),)):
+            if f["clave"] not in reemplazables or f["id"] == excluir:
+                continue
+            ini_f, fin_f = _m(f["hora"]), _m(f["hora"]) + f["duracion"]
+            if desde_dia == hoy and ini_f < ahora_m:
+                continue
+            # Debe caer en la ventana de la actividad (ayudar con el almuerzo: antes de almorzar, no a las 7 p. m.)
+            encaje = next(((max(a, ini_f), min(b, fin_f)) for a, b in ventanas if min(b, fin_f) - max(a, ini_f)
+                           >= min(duracion, 30)), None)
+            if not encaje:
+                continue
+            if f["clave"] == "trabajo":
+                ini_t = max(encaje[0], encaje[1] - duracion)
+                reu = [r for r in trabajo.get(desde_dia.isoformat(), []) if r[0] < ini_t + duracion and r[1] > ini_t]
+                res["reemplazar"] = {"id": None, "titulo": "parte del bloque de trabajo", "hora": _hhmm(ini_t),
+                                     "fecha": desde_dia, "recomendable": not reu,
+                                     "motivo": "hay una reunión en ese rato" if reu else "no hay reuniones a esa hora"}
+                break
+            o = next((a for a in plantilla()["actividades"] if a["clave"] == f["clave"]), {})
+            p = progreso.get(o.get("objetivo") or "")
+            recomendable = f["tipo"] == "hueco" or (p and p.get("pct", 0) >= 70)
+            res["reemplazar"] = {"id": f["id"], "titulo": f["titulo"], "hora": f["hora"], "fecha": desde_dia,
+                                 "recomendable": bool(recomendable),
+                                 "motivo": ("es un espacio libre" if f["tipo"] == "hueco" else
+                                            (f"{o.get('objetivo')} va {p['texto']}" if p else ""))}
+            break
+    d = desde_dia + timedelta(days=1)
+    while d <= domingo and res["otro_dia"] is None:
+        if tipo_dia(d) != "descanso" and (t := libre_en(d)) is not None:
+            res["otro_dia"] = (d, t)
         d += timedelta(days=1)
-    return None
+    return res
+
+
+def texto_propuesta(titulo: str, prop: dict) -> tuple[str, list]:
+    """Mensaje y botones con las opciones de reprogramación."""
+    opciones, botones = [], []
+    hoy = pdb.hoy()
+
+    def cuando(d: date) -> str:
+        return "hoy" if d == hoy else ("mañana" if d == hoy + timedelta(days=1) else f"el {DIAS_NOMBRE[d.weekday()]}")
+
+    if prop["hoy"]:
+        d, t = prop["hoy"]
+        opciones.append(f"• {cuando(d).capitalize()} a las {h12(t)} (hay espacio libre)")
+        botones.append([{"texto": f"✅ {cuando(d).capitalize()} {h12(t)}",
+                         "data": f"chat:programar {titulo} el {d.isoformat()} a las {_hhmm(t)}"}])
+    if prop["reemplazar"]:
+        r = prop["reemplazar"]
+        rec = "✔️ recomendable" if r["recomendable"] else "⚠️ no muy recomendable"
+        opciones.append(f"• {cuando(r['fecha']).capitalize()} en lugar de «{r['titulo']}» ({h12(r['hora'])}): {rec}"
+                        + (f", {r['motivo']}" if r.get("motivo") else ""))
+        botones.append([{"texto": f"↔️ En lugar de {r['titulo'][:18]}",
+                         "data": f"chat:programar {titulo} el {r['fecha'].isoformat()} a las {r['hora']}"
+                                 + (f" reemplazando {r['id']}" if r.get("id") else "")}])
+    if prop["otro_dia"]:
+        d, t = prop["otro_dia"]
+        opciones.append(f"• Pasarlo para {cuando(d)} a las {h12(t)}")
+        botones.append([{"texto": f"📅 {cuando(d).capitalize()} {h12(t)}",
+                         "data": f"chat:programar {titulo} el {d.isoformat()} a las {_hhmm(t)}"}])
+    if not opciones:
+        return (f"No encontré espacio para {titulo.lower()} esta semana sin quitar algo importante, señor. "
+                "Dígame a qué hora lo quiere y lo acomodo.", [])
+    return f"Para {titulo.lower()} tengo estas opciones:\n" + "\n".join(opciones), botones
+
+
+def reubicar_en_semana(b: dict) -> str | None:
+    """Actividad que hoy no cabe: la pasa al primer día de esta semana con espacio. Devuelve «jueves 4:15 p. m.»."""
+    prop = proponer(b["clave"], b["duracion"], date.fromisoformat(b["fecha"]) + timedelta(days=1), excluir=b["id"])
+    if not prop["hoy"] and not prop["otro_dia"]:
+        return None
+    d, t = prop["hoy"] or prop["otro_dia"]
+    pdb.ejecutar("UPDATE bloques_dia SET fecha = ?, hora = ?, hora_plan = ?, estado = 'pendiente', avisos = 0, "
+                 "preaviso = 0, fijo = 1 WHERE id = ?", (d.isoformat(), _hhmm(t), _hhmm(t), b["id"]))
+    return f"{DIAS_NOMBRE[d.weekday()]} {h12(t)}"
 
 
 def _hueco_hoy(b: dict, reuniones: list) -> int | None:
-    a = next((x for x in plantilla()["actividades"] if x["clave"] == b["clave"]), None)
     hoy = pdb.hoy()
-    ocupado = [(_m(x["hora"]), _m(x["hora"]) + x["duracion"]) for x in pdb.filas(
-        "SELECT hora, duracion FROM bloques_dia WHERE fecha = ? AND id != ? AND tipo != 'lista' "
-        "AND estado NOT IN ('omitido', 'reemplazado')", (hoy.isoformat(), b["id"]))]
-    clase = "finde" if _es_finde(tipo_dia(hoy)) else "laboral"
-    ventanas = (a or {}).get("ventanas", {}).get(clase) or [["08:00", "21:00"]]
-    ahora_m = pdb.ahora().hour * 60 + pdb.ahora().minute + 5
-    t = _hueco(ocupado, ventanas, b["duracion"], None, ahora_m, list(reuniones))
-    if t is None and (a or {}).get("modo") == "estudio":
-        # Solo el estudio puede irse a cualquier hora; gimnasio (de noche es peligroso) y almuerzo no
-        t = _hueco(ocupado, [["08:00", "21:00"]], b["duracion"], None, ahora_m, list(reuniones))
-    return t
+    prop = proponer(b["clave"], b["duracion"], hoy, excluir=b["id"], reuniones={hoy.isoformat(): list(reuniones)})
+    return prop["hoy"][1] if prop["hoy"] else None
 
 
 # ════════════════════════════════════════════════════════════
@@ -651,12 +976,16 @@ VALORES = {"si": ("✅", "hecho", 1.0), "parcial": ("🟡", "parcial", 0.5), "no
 
 def items_por_verificar(fecha: date | None = None) -> list[dict]:
     fecha = fecha or pdb.hoy()
-    filas = pdb.filas("SELECT * FROM bloques_dia WHERE fecha = ? AND origen = 'plan' ORDER BY hora", (fecha.isoformat(),))
+    filas = pdb.filas("SELECT * FROM bloques_dia WHERE fecha = ? AND origen IN ('plan', 'extra') "
+                      "AND estado NOT IN ('reemplazado') ORDER BY hora", (fecha.isoformat(),))
     acts = {a["clave"]: a for a in plantilla()["actividades"]}
     res = []
     for f in filas:
         a = acts.get(f["clave"], {})
-        if a.get("verificar") not in ("noche", "inicio"):
+        verif = f.get("verificar") if f.get("origen") == "plan" and f.get("verificar") is not None else a.get("verificar")
+        if f.get("tipo") in ("reunion", "hueco") or (f.get("clave") == "trabajo" and not f.get("verificar")):
+            continue
+        if verif not in ("noche", "inicio"):
             continue
         # Lo registrado por otro lado («fui al gym», un modo terminado) cuenta solo
         if not f.get("verificado") and f["objetivo_id"]:
@@ -714,28 +1043,32 @@ def _hay_loop() -> bool:
 
 
 def checklist(fecha: date | None = None) -> dict:
-    """Mensaje de verificación con botones (Telegram) y datos (app)."""
+    """Cumplimiento del día (9 p. m.): un renglón por objetivo con ✅/❌ y su racha. Telegram y app."""
     fecha = fecha or pdb.hoy()
     items = items_por_verificar(fecha)
     if not items:
         return {"texto": "Hoy no hay nada por verificar.", "botones": [], "items": [], "completo": True}
     pend = [i for i in items if not i.get("verificado")]
-    lineas = [f"✅ Verificación del {fecha:%d/%m}. Toque cómo le fue en cada una:"]
+    lineas = [f"✅ Cumplimiento del {fecha_txt(fecha)}:"]
+    datos = []
     for i in items:
-        icono = VALORES[i["verificado"]][0] if i.get("verificado") else "⬜"
-        hora = "" if i["tipo"] == "lista" or i["titulo"] == "Libro anoche" else f" {i['hora']}"
-        lineas.append(f"{icono} {i['emoji']} {i['titulo']}{hora}")
+        nombre = "Libro anoche" if i["titulo"] == "Libro anoche" else NOMBRE_CUMPLIMIENTO.get(i["clave"], i["titulo"])
+        icono = {"si": "✅ SÍ", "parcial": "🟡 A MEDIAS", "no": "❌ NO"}.get(i.get("verificado") or "", "⬜ —")
+        r = racha(i["clave"], fecha) if i["titulo"] != "Libro anoche" else 0
+        fuego = f"  🔥 {r} días seguidos" if r >= 2 else ""
+        lineas.append(f"{i['emoji']} {nombre.upper()} → {icono}{fuego}")
+        datos.append({"id": i["id"], "clave": i["clave"], "titulo": nombre, "emoji": i["emoji"],
+                      "hora": h12(i["hora"]) if i["tipo"] != "lista" else "", "verificado": i.get("verificado") or "",
+                      "minima": i.get("minima", ""), "racha": r})
     botones = []
     for i in pend:
-        corto = i["titulo"][:18]
-        botones.append([{"texto": f"✅ {i['emoji']} {corto}", "data": f"ver:{i['id']}:si"},
+        nombre = "Libro" if i["titulo"] == "Libro anoche" else NOMBRE_CUMPLIMIENTO.get(i["clave"], i["titulo"])
+        botones.append([{"texto": f"✅ {i['emoji']} {nombre[:20]}", "data": f"ver:{i['id']}:si"},
                         {"texto": "½", "data": f"ver:{i['id']}:parcial"},
                         {"texto": "❌", "data": f"ver:{i['id']}:no"}])
     if len(pend) > 1:
-        botones.append([{"texto": "✔️ Todo lo demás lo hice", "data": f"ver:todo:{fecha.isoformat()}"}])
-    return {"texto": "\n".join(lineas), "botones": botones, "completo": not pend,
-            "items": [{"id": i["id"], "titulo": i["titulo"], "emoji": i["emoji"], "hora": i["hora"],
-                       "verificado": i.get("verificado") or "", "minima": i.get("minima", "")} for i in items]}
+        botones.append([{"texto": "✔️ Todo lo demás: SÍ", "data": f"ver:todo:{fecha.isoformat()}"}])
+    return {"texto": "\n".join(lineas), "botones": botones, "completo": not pend, "items": datos}
 
 
 def verificar_todo(fecha: date) -> None:
@@ -763,7 +1096,7 @@ def cierre_del_dia(fecha: date | None = None) -> str:
     for p in riesgo[:3]:
         lineas.append(f"• {p['nombre']}: {p['texto']}. {frase_objetivo(p['nombre'], p)}")
     lineas.append(frase_motivacion(pct))
-    lineas.append("🛏️ A las 21:30: celular fuera y libro en mano.")
+    lineas.append("🛏️ A las 9:30 p. m.: celular fuera y libro en mano.")
     return "\n".join(lineas)
 
 
@@ -776,7 +1109,7 @@ def frase_objetivo(nombre: str, p: dict) -> str:
     if "misa" in n:
         return "El jueves eucarístico es su cita fija."
     if "despertar" in n:
-        return "La batalla de la mañana se gana la noche anterior: celular fuera a las 21:30."
+        return "La batalla de la mañana se gana la noche anterior: celular fuera a las 9:30 p. m."
     if "ingl" in n:
         return "Aunque sean 10 minutos: la racha importa más que la duración."
     if "libro" in n:
@@ -814,11 +1147,12 @@ def registrar_despertar(bd_id: int) -> str:
     pdb.ejecutar("UPDATE bloques_dia SET hora_real = ? WHERE id = ?", (real, bd_id))
     verificar(bd_id, valor)
     if valor == "si":
-        txt = f"☀️ ¡Buenos días, señor! En pie a las {real}. Primera victoria del día."
+        txt = f"☀️ ¡Buenos días, señor! En pie a las {h12(real)}. Primera victoria del día."
     elif valor == "parcial":
-        txt = f"☀️ Buenos días. {real}: {tarde} min tarde. Sin drama: hoy compensamos con una noche a tiempo."
+        txt = f"☀️ Buenos días. {h12(real)}: {tarde} min tarde. Sin drama: hoy compensamos con una noche a tiempo."
     else:
-        txt = f"☀️ Buenos días. {real}: el sueño ganó hoy. Esta noche, celular fuera a las 21:30 y mañana lo recuperamos."
+        txt = (f"☀️ Buenos días. {h12(real)}: el sueño ganó hoy. Esta noche, celular fuera a las 9:30 p. m. y "
+               "mañana lo recuperamos.")
     libro = pdb.fila("SELECT id, verificado FROM bloques_dia WHERE fecha = ? AND clave = 'cama' AND origen = 'plan'",
                      ((ahora.date() - timedelta(days=1)).isoformat(),))
     if libro and not libro["verificado"]:
@@ -1006,14 +1340,163 @@ async def cierre_semanal(notificar) -> str:
     return texto
 
 
+# ════════════════════════════════════════════════════════════
+#  El día a día: texto del horario, revisión de las 8 p. m., calendario de las 10 p. m.
+# ════════════════════════════════════════════════════════════
+
+DIAS_NOMBRE = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"]
+MESES_NOMBRE = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre",
+                "octubre", "noviembre", "diciembre"]
+# Objetivos semanales que se repasan cada noche
+SEMANALES = [("gimnasio", "Gimnasio"), ("cicla_trote", "Trote o cicla"), ("datacamp", "DataCamp"),
+             ("versatil", "Aprender algo nuevo"), ("almuerzo", "Ayudar con el almuerzo"), ("aseo", "Aseo")]
+
+
+def duracion_txt(minutos: int) -> str:
+    h, m = divmod(int(minutos), 60)
+    return f"{h} h {m} min" if h and m else (f"{h} h" if h else f"{m} min")
+
+
+def fecha_txt(d: date) -> str:
+    return f"{DIAS_NOMBRE[d.weekday()]} {d.day} de {MESES_NOMBRE[d.month - 1]}"
+
+
+def bloques_del_dia(fecha: date) -> list[dict]:
+    return pdb.filas("SELECT * FROM bloques_dia WHERE fecha = ? AND origen IN ('plan', 'extra') "
+                     "AND estado NOT IN ('reemplazado') ORDER BY hora, id", (fecha.isoformat(),))
+
+
+def horario_dia_texto(fecha: date, encabezado: str | None = None) -> str:
+    filas = [f for f in bloques_del_dia(fecha) if f["clave"] not in ("revision", "verificacion", "plan_semanal")]
+    td = tipo_dia(fecha)
+    marca = {"festivo": " (festivo)", "vacaciones": " (vacaciones)", "descanso": " (descanso)",
+             "libre": " (sin trabajo)"}.get(td, "")
+    lineas = [encabezado or f"🗓️ Horario del {fecha_txt(fecha)}{marca}:"]
+    listas = []
+    for f in filas:
+        if f["tipo"] == "lista":
+            listas.append(f"{f['emoji']} {f['titulo']}")
+            continue
+        if f["estado"] == "omitido":
+            continue
+        dur = "" if f["clave"] in ("despertar",) else f" ({duracion_txt(f['duracion'])})"
+        sangria = "   ↳ " if f["tipo"] == "reunion" else ""
+        nota = ""
+        lineas.append(f"{sangria}{h12(f['hora'])} · {f['emoji']} {f['titulo']}{dur}{nota}")
+    if listas:
+        lineas.append("Sin hora: " + " · ".join(listas))
+    lineas.append("🌙 8:00 p. m. revisión · 9:00 p. m. cumplimiento · 9:30 p. m. a la cama")
+    return "\n".join(lineas)
+
+
+def estado_semanales(ref: date) -> list[dict]:
+    """Cuánto lleva de cada objetivo semanal y si está programado `ref` (mañana)."""
+    progreso = {p["nombre"]: p for p in obj.progreso_semana(ref)}
+    manana = {f["clave"] for f in bloques_del_dia(ref)}
+    res = []
+    for clave, nombre in SEMANALES:
+        p = progreso.get(nombre)
+        if not p:
+            continue
+        claves = ("aseo_sencillo", "aseo_general") if clave == "aseo" else (clave,)
+        res.append({"clave": clave, "nombre": nombre, "texto": p["texto"], "pct": p.get("pct", 0),
+                    "estado": p.get("estado"), "programado": any(c in manana for c in claves)})
+    return res
+
+
+async def revision_nocturna() -> dict:
+    """8 p. m.: arma (o rehace) el horario de mañana y lo presenta para revisarlo."""
+    hoy = pdb.hoy()
+    manana = hoy + timedelta(days=1)
+    await armar_semana(manana)
+    pdb.guardar_ajuste("revision_pendiente", manana.isoformat())
+    partes = [horario_dia_texto(manana, f"🌙 Señor, este es su horario de mañana, {fecha_txt(manana)}:")]
+    botones: list = []
+
+    # Objetivos de la semana (antes de cada horario)
+    est = estado_semanales(manana)
+    if est and manana.weekday() != 0:                       # el lunes arranca semana nueva
+        lineas = ["\n📊 Así va la semana:"]
+        for e in est:
+            marca = "📅 mañana" if e["programado"] else ("✅" if e["pct"] >= 100 else "· no está mañana")
+            lineas.append(f"  {e['nombre']}: {e['texto']} {marca}")
+            if not e["programado"] and e["pct"] < 100 and e["clave"] in ("almuerzo", "gimnasio", "datacamp", "versatil"):
+                botones.append([{"texto": f"➕ Programar {e['nombre'].lower()} mañana",
+                                 "data": f"chat:programa {e['nombre'].lower()} mañana"}])
+        partes.append("\n".join(lineas))
+
+    # Diciembre: gimnasio temprano si mañana no hay reuniones en la mañana
+    if manana.month == 12 and tipo_dia(manana) == "laboral" and not pdb.ajuste(f"gym_manana:{manana.isoformat()}"):
+        gym = pdb.fila("SELECT hora FROM bloques_dia WHERE fecha = ? AND clave = 'gimnasio'", (manana.isoformat(),))
+        reuniones_manana = [r for r in (await asyncio.to_thread(_ocupado_trabajo, manana, manana)).get(
+            manana.isoformat(), []) if r[0] < _m("12:00")]
+        if gym and _m(gym["hora"]) >= _m("12:00") and not reuniones_manana:
+            partes.append("\n🏋️ Mañana no tiene reuniones en la mañana. ¿Hacemos el gimnasio temprano "
+                          "(8:00 a. m.) y el trabajo después?")
+            botones.insert(0, [{"texto": "🏋️ Sí, gimnasio temprano", "data": "chat:gimnasio temprano mañana"}])
+
+    # Motivación para levantarse
+    desp = pdb.fila("SELECT hora, hora_real FROM bloques_dia WHERE fecha = ? AND clave = 'despertar'", (hoy.isoformat(),))
+    if desp and desp.get("hora_real") and _m(desp["hora_real"]) - _m(desp["hora"]) > 15:
+        meta = max(_m(desp["hora"]), _m(desp["hora_real"]) - 15)
+        partes.append(f"\n⏰ Hoy se levantó a las {h12(desp['hora_real'])}. Meta pequeña para mañana: "
+                      f"{h12(meta)}, 15 minutos antes. Le aviso a la hora y otra vez a los 10 minutos.")
+
+    partes.append("\n¿Lo dejamos así? Si tiene algo extra (diligencias, decoración, visitas…), dígamelo y lo "
+                  "acomodo. A las 10:00 p. m. lo guardo en su calendario.")
+    botones.append([{"texto": "✅ Está bien", "data": "chat:el horario de mañana está bien"},
+                    {"texto": "✏️ Cambiar algo", "data": "chat:quiero cambiar el horario de mañana"}])
+    return {"texto": "\n".join(partes), "botones": botones}
+
+
+async def guardar_calendario_manana():
+    """10 p. m.: guarda en Google Calendar el horario de mañana (con los cambios que haya pedido)."""
+    manana = pdb.hoy() + timedelta(days=1)
+    n = await sincronizar_dia(manana)
+    pdb.guardar_ajuste("revision_pendiente", None)
+    print(f"🗓️ Calendario de mañana guardado ({n} bloques)")
+
+
+# ── Cumplimiento: rachas ──
+
+def racha(clave: str, fecha: date) -> int:
+    """Días seguidos cumpliendo esa actividad (solo cuentan los días en que estaba programada)."""
+    filas = pdb.filas("SELECT fecha, verificado FROM bloques_dia WHERE clave = ? AND fecha <= ? AND fecha >= ? "
+                      "AND origen IN ('plan', 'extra') AND (clave != 'trabajo' OR verificar = 'noche') "
+                      "ORDER BY fecha DESC", (clave, fecha.isoformat(), (fecha - timedelta(days=90)).isoformat()))
+    n, vistos = 0, set()
+    for f in filas:
+        if f["fecha"] in vistos:
+            continue
+        vistos.add(f["fecha"])
+        if f["verificado"] == "si":
+            n += 1
+        elif f["fecha"] == fecha.isoformat() and not f["verificado"]:
+            continue                                   # hoy aún sin marcar: no rompe la racha
+        else:
+            break
+    return n
+
+
+NOMBRE_CUMPLIMIENTO = {"trabajo": "Laboral", "gimnasio": "Ejercicio (gimnasio)", "cicla_trote": "Trote o cicla",
+                       "aseo_sencillo": "Aseo", "aseo_general": "Aseo general", "datacamp": "DataCamp",
+                       "biblia": "Lectura bíblica", "misa_jueves": "Misa", "misa_domingo": "Misa",
+                       "ingles": "Inglés", "versatil": "Aprendizaje versátil", "almuerzo": "Ayudar a mamá",
+                       "loza": "Loza", "despertar": "Despertar a tiempo", "sacha": "Sacar a Sacha",
+                       "familia": "Tiempo en familia"}
+
+
 async def preparar_al_iniciar():
     """Si esta semana aún no tiene plan (primera vez o semana nueva), lo arma desde hoy."""
     hoy = pdb.hoy()
     domingo = lunes_de(hoy) + timedelta(days=6)
     hay = pdb.fila("SELECT id FROM bloques_dia WHERE origen = 'plan' AND fecha BETWEEN ? AND ? LIMIT 1",
                    (hoy.isoformat(), domingo.isoformat()))
+    if not pdb.ajuste(f"cal_guardado:{hoy.isoformat()}") and hay:
+        asyncio.create_task(sincronizar_dia(hoy))              # el día de hoy siempre va al calendario
     if not hay:
         texto = await armar_semana(hoy)
+        asyncio.create_task(sincronizar_dia(hoy))
         print("🗓️ Horario de la semana armado")
         from . import horario_service
         await horario_service._avisar("🗓️ Armé su horario para lo que queda de la semana:\n" + texto, [],

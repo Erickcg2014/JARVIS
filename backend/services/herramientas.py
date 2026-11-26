@@ -21,6 +21,32 @@ DIAS = {"type": "array", "items": {"type": "integer", "minimum": 0, "maximum": 6
 
 TOOLS = [
     {
+        "name": "editar_horario",
+        "description": "Ve o cambia el horario día a día del señor (el que se le presenta a las 8 p. m. y se guarda en "
+                       "Google Calendar a las 10 p. m.). Primero usa accion='ver' con la fecha para conocer los ids. "
+                       "Acciones:\n"
+                       "- ver: lista del día (id, hora, título)\n"
+                       "- agregar: actividad extraordinaria (fecha, hora HH:MM 24 h, minutos, titulo). Lo flexible que "
+                       "choque se reacomoda solo\n"
+                       "- mover: (id, hora y opcionalmente fecha) · renombrar: (id, titulo) · quitar: (id)\n"
+                       "- quitar_trabajo: (fecha, parte = manana | tarde | todo) cuando dice que no tiene trabajo esa "
+                       "parte del día; Jarvis rellena el espacio\n"
+                       "- sin_trabajo: (fecha) día sin trabajo (permiso, cumpleaños, festivo no oficial)\n"
+                       "- programar: (titulo de un objetivo, fecha) sin hora → devuelve opciones (ese día, en lugar "
+                       "de otra actividad —dice si es recomendable— u otro día) para que el señor elija.\n"
+                       "Responde al señor con las horas en formato 12 h (3:00 p. m.).",
+        "input_schema": {"type": "object", "properties": {
+            "accion": {"type": "string", "enum": ["ver", "agregar", "mover", "renombrar", "quitar", "quitar_trabajo",
+                                                  "sin_trabajo", "programar"]},
+            "fecha": {"type": "string", "description": "AAAA-MM-DD"},
+            "hora": {"type": "string", "description": "HH:MM en 24 h"},
+            "minutos": {"type": "integer"},
+            "titulo": {"type": "string"},
+            "id": {"type": "integer"},
+            "parte": {"type": "string", "enum": ["manana", "tarde", "todo"]}},
+            "required": ["accion"]},
+    },
+    {
         "name": "crear_documento",
         "description": "Crea un Word (.docx) o un Excel (.xlsx) en Escritorio/Documentos Jarvis y lo abre. Word: "
                        "'contenido' en Markdown (# títulos, - viñetas, tablas con |). Excel: 'hojas' = "
@@ -332,8 +358,36 @@ def memoria() -> list[dict]:
     return pdb.filas("SELECT id, hecho FROM memoria ORDER BY id")
 
 
-MUTANTES = {"crear_documento", "hacer_acta", "plan_horario", "orden_pc", "configurar_jarvis", "crear_objetivo", "editar_objetivo", "registrar_avance", "deshacer_registro", "crear_bloque",
+MUTANTES = {"editar_horario", "crear_documento", "hacer_acta", "plan_horario", "orden_pc", "configurar_jarvis", "crear_objetivo", "editar_objetivo", "registrar_avance", "deshacer_registro", "crear_bloque",
             "eliminar_bloque", "accion_bloque", "iniciar_modo", "crear_tarea", "recordar", "olvidar"}
+
+
+async def _editar_horario(args: dict, ctx: dict) -> dict:
+    from datetime import date as _date, timedelta as _td
+    from . import horario_edicion as ed, productividad_db as _pdb
+    acc = args.get("accion")
+    fecha = _date.fromisoformat(args["fecha"]) if args.get("fecha") else _pdb.hoy() + _td(days=1)
+    if acc == "ver":
+        return {"resultado": {"fecha": fecha.isoformat(), "bloques": ed.ver(fecha)}}
+    if acc == "agregar":
+        r = ed.agregar(fecha, args["hora"], int(args.get("minutos") or 60), args.get("titulo") or "Actividad")
+    elif acc == "mover":
+        r = ed.mover(int(args["id"]), _date.fromisoformat(args["fecha"]) if args.get("fecha") else None, args["hora"])
+    elif acc == "renombrar":
+        r = ed.renombrar(int(args["id"]), args["titulo"])
+    elif acc == "quitar":
+        r = ed.quitar(int(args["id"]))
+    elif acc == "quitar_trabajo":
+        r = await ed.quitar_trabajo(fecha, args.get("parte") or "manana")
+    elif acc == "sin_trabajo":
+        r = await ed.sin_trabajo(fecha)
+    elif acc == "programar":
+        r = await ed.programar(args.get("titulo") or "", fecha, args.get("hora"), None, args.get("minutos"))
+        if r.get("botones"):
+            ctx["accion"] = {"tipo": "botones", "botones": r["botones"]}
+    else:
+        return {"error": "acción desconocida"}
+    return {"resultado": r["texto"]}
 
 
 async def ejecutar(nombre: str, args: dict, ctx: dict) -> dict:
@@ -451,6 +505,9 @@ async def ejecutar(nombre: str, args: dict, ctx: dict) -> dict:
             if a == "carpeta_de_proyectos":
                 return {"resultado": pr.agregar_raiz(args.get("ruta") or n, args.get("tipo_carpeta", "activos"))}
             return {"error": "Acción desconocida"}
+
+        if nombre == "editar_horario":
+            return await _editar_horario(args, ctx)
 
         if nombre == "orden_pc":
             from . import pc_atajos
