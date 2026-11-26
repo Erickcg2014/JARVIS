@@ -6,6 +6,11 @@ export class WakeWordService {
   isActive = signal(false);
   /** Se pone en true ~2 s cada vez que se escucha "Jarvis" */
   detected = signal(false);
+  /** Lo que se dijo en la MISMA frase después de "Jarvis" («Jarvis, preséntate» → «preséntate»). Vacío si solo dijo "Jarvis". */
+  comando = signal('');
+
+  private pendiente: { indice: number; timer: any; texto: string } | null =
+    null;
 
   private recognition: any;
   private running = false;
@@ -32,20 +37,24 @@ export class WakeWordService {
 
     this.recognition.onresult = (event: any) => {
       for (let i = event.resultIndex; i < event.results.length; i++) {
-        const heard = event.results[i][0].transcript.toLowerCase();
-        if (
-          heard.includes('jarvis') ||
-          heard.includes('yarvis') ||
-          heard.includes('jarvi')
-        ) {
-          this.zone.run(() => {
-            if (this.detected()) return; // evita disparos dobles
-            this.detected.set(true);
-            setTimeout(() => this.detected.set(false), 2000);
-            this.onDetected?.();
-          });
-          break;
+        const heard: string = event.results[i][0].transcript;
+        const m = heard.match(
+          /\b(?:jarvis|yarvis|jarvi|yarvi)\b[\s,.:!¡¿?]*(.*)$/i,
+        );
+        if (!m) continue;
+        if (this.detected()) return; // ya se disparó
+        // Se espera a que termine la frase para no cortar «Jarvis, preséntate»
+        if (!this.pendiente) {
+          this.pendiente = {
+            indice: i,
+            texto: m[1],
+            timer: setTimeout(() => this.disparar(), 1800),
+          };
+        } else {
+          this.pendiente.texto = m[1];
         }
+        if (event.results[i].isFinal) this.disparar();
+        break;
       }
     };
 
@@ -79,6 +88,20 @@ export class WakeWordService {
     } catch {
       /* ya iniciado */
     }
+  }
+
+  private disparar() {
+    if (!this.pendiente) return;
+    clearTimeout(this.pendiente.timer);
+    const texto = this.pendiente.texto.trim();
+    this.pendiente = null;
+    this.zone.run(() => {
+      if (this.detected()) return; // evita disparos dobles
+      this.comando.set(texto.length >= 2 ? texto : '');
+      this.detected.set(true);
+      setTimeout(() => this.detected.set(false), 2000);
+      this.onDetected?.();
+    });
   }
 
   stop() {

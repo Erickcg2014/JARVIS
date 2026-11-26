@@ -348,3 +348,31 @@
     transform: scaleY(1.2);
   }
 }
+
+/* ── Celular: sin margen lateral; el menú va abajo y la barra de estado se oculta
+      (su información aparece como chips en la pantalla de inicio) ── */
+@media (max-width: 768px) {
+  .app-shell {
+    height: 100dvh;
+  }
+  .main-content,
+  .main-content.expanded {
+    margin-left: 0;
+    padding-bottom: 64px;
+  }
+  .status-bar {
+    display: none;
+  }
+  .toast {
+    left: 12px;
+    right: 12px;
+    top: 12px;
+    max-width: none;
+  }
+}
+
+/* Pantalla de login: sin menú ni barra de estado */
+.main-content.sin-menu {
+  margin-left: 0 !important;
+  padding-bottom: 0 !important;
+}

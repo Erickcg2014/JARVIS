@@ -457,6 +457,8 @@ async def manejar(texto: str, origen: str = "pc") -> dict | None:
             esperar_invitados()
             return {"respuesta": "Qué bien. ¿Quién nos acompaña, señor?", "accion": None}
         _guardar_estado({})
+        if not _parece_respuesta_invitados(texto, t):
+            return None                     # era otra orden («dime un dicho»): sigue su curso normal
         return _recibir_invitados(texto)
 
     # Datos para que Jarvis escriba saludos nuevos: «dato de mi mamá: le encantan las orquídeas»
@@ -492,6 +494,18 @@ async def manejar(texto: str, origen: str = "pc") -> dict | None:
     if m:
         return _recibir_invitados(texto)
     return None
+
+
+def _parece_respuesta_invitados(original: str, t: str) -> bool:
+    """¿La respuesta a «¿tenemos invitados?» nombra personas, o es otra orden?"""
+    if re.match(r"^(?:si|claro|asi es|efectivamente|correcto|esta|estan|tenemos|nos acompana|me acompana|"
+                r"estoy con|estamos con|con|mi|mis|la|el|los|las)\b", t):
+        return True
+    if any(buscar(n) for n, _ in _partes_invitados(original)):
+        return True
+    palabras = re.sub(r"^\s*(?:(?:oye|hey)\s+)?jarvis[,.\s]*", "", original.strip(), flags=re.I).split()
+    # 1 a 4 palabras que empiezan en mayúscula: un nombre («Laura», «Laura y Pedro»)
+    return 0 < len(palabras) <= 4 and all(p[:1].isupper() or p.lower() in ("y", "e", "de") for p in palabras)
 
 
 def _recibir_invitados(texto: str) -> dict:

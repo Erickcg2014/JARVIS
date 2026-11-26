@@ -29,6 +29,27 @@ const SEGUIR_ESCUCHANDO_MS = 8000;
 
 type Mode = 'voice' | 'chat';
 
+interface BloqueVisible {
+  hora: string;
+  titulo: string;
+  emoji?: string;
+  ahora: boolean;
+}
+
+/** Accesos rápidos de la pantalla de inicio (lo que más se pide). */
+const ATAJOS = [
+  { icono: '▤', texto: 'Plan de hoy', mensaje: '¿Qué tengo hoy?' },
+  {
+    icono: '◆',
+    texto: '¿Cómo voy?',
+    mensaje: '¿Cómo voy con mis objetivos esta semana?',
+  },
+  { icono: '✦', texto: 'Lectura de hoy', mensaje: 'Lectura de hoy' },
+  { icono: '📚', texto: 'Modo estudio', mensaje: 'Modo estudio' },
+  { icono: '♫', texto: 'Música', mensaje: 'Pon música' },
+  { icono: '💬', texto: 'Un dicho', mensaje: 'Dime un dicho' },
+];
+
 @Component({
   selector: 'app-home',
   standalone: true,
@@ -46,14 +67,27 @@ export class HomeComponent implements OnInit, OnDestroy {
   now = signal(new Date());
   viewport = signal({ w: window.innerWidth, h: window.innerHeight });
 
-  /** Tamaño de la esfera según el modo y la pantalla */
+  /** Con conversación en pantalla, la esfera se hace pequeña y deja espacio al texto */
+  compacto = computed(
+    () =>
+      this.jarvis.messages().length > 0 ||
+      this.mode() === 'chat' ||
+      (this.sphereState() === 'listening' && !!this.voice.transcript()),
+  );
+
+  /** Tamaño de la esfera según la pantalla */
   sphereSize = computed(() => {
     const { w, h } = this.viewport();
-    if (this.mode() === 'chat') return w < 768 ? 84 : 110;
-    const byH = (h - 380) / 1.32; // deja espacio para cabecera, subtítulos y botones
-    const byW = (w - 120) * 0.45;
-    return Math.round(Math.max(180, Math.min(320, byH, byW)));
+    if (this.compacto()) return w < 768 ? 74 : 104;
+    const byH = (h - (w < 768 ? 430 : 520)) / 1.32; // deja espacio para cabecera, atajos y barra
+    const byW = (w - 80) * 0.5;
+    return Math.round(Math.max(140, Math.min(280, byH, byW)));
   });
+
+  atajos = ATAJOS;
+  bloque = signal<BloqueVisible | null>(null);
+  pc = signal<boolean | null>(null); // null = Jarvis corre en el PC (sin servidor)
+  vozRespuestas = signal(localStorage.getItem('jarvis_voz_texto') === '1');
 
   /** Última respuesta de Jarvis, para mostrarla como subtítulo en modo voz */
   lastReply = computed(() => {
@@ -89,19 +123,21 @@ export class HomeComponent implements OnInit, OnDestroy {
   );
 
   private clockTimer: any;
+  private contextoTimer: any;
   private sesion = 0;
 
   constructor(
     public jarvis: JarvisService,
     public voice: VoiceService,
     public wakeWord: WakeWordService,
-    private modes: ModesService,
+    public modes: ModesService,
   ) {
     // Wake word: al detectar "Jarvis" responde "Sí, señor" y escucha
     effect(() => {
       if (this.wakeWord.detected()) {
         untracked(() => {
-          if (this.sphereState() === 'idle') this.atenderWakeWord();
+          if (this.sphereState() === 'idle')
+            this.atenderWakeWord(this.wakeWord.comando());
         });
       }
     });
@@ -109,10 +145,13 @@ export class HomeComponent implements OnInit, OnDestroy {
 
   ngOnInit() {
     this.clockTimer = setInterval(() => this.now.set(new Date()), 1000);
+    this.cargarContexto();
+    this.contextoTimer = setInterval(() => this.cargarContexto(), 60_000);
   }
 
   ngOnDestroy() {
     clearInterval(this.clockTimer);
+    clearInterval(this.contextoTimer);
     this.voice.stopSpeaking();
   }
 
@@ -121,7 +160,113 @@ export class HomeComponent implements OnInit, OnDestroy {
     this.viewport.set({ w: window.innerWidth, h: window.innerHeight });
   }
 
+  // ── Contexto: bloque actual/próximo y estado del PC ──────
+
+  async cargarContexto() {
+    try {
+      const r = await fetch(`${this.jarvis.api}/plan/hoy`);
+      if (r.ok) {
+        const d = await r.json();
+        const ahora = new Date();
+        const min = ahora.getHours() * 60 + ahora.getMinutes();
+        const aMin = (h: string) => {
+          const [a, b] = (h || '0:0').split(':').map(Number);
+          return a * 60 + b;
+        };
+        const pendientes = (d.bloques || []).filter(
+          (b: any) =>
+            !['hecho', 'omitido', 'reprogramado', 'pospuesto'].includes(
+              b.estado,
+            ),
+        );
+        const actual = pendientes.find(
+          (b: any) =>
+            aMin(b.hora) <= min && min < aMin(b.hora) + (b.duracion || 30),
+        );
+        const proximo = pendientes.find((b: any) => aMin(b.hora) > min);
+        const b = actual || proximo;
+        this.bloque.set(
+          b
+            ? {
+                hora: b.hora,
+                titulo: b.titulo,
+                emoji: b.emoji,
+                ahora: !!actual,
+              }
+            : null,
+        );
+      }
+    } catch {
+      /* sin horario: no se muestra */
+    }
+    try {
+      const r = await fetch(`${this.jarvis.api}/salud`);
+      if (r.ok) {
+        const d = await r.json();
+        this.pc.set(d.rol === 'servidor' ? !!d.pc : null);
+      }
+    } catch {
+      /* nada */
+    }
+  }
+
+  // ── Formato de las respuestas (negritas, listas, saltos de línea) ──
+
+  formato(texto: string): string {
+    const esc = (texto || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;');
+    const lineas = esc.split('\n');
+    let html = '',
+      enLista = false;
+    for (const l of lineas) {
+      const item = l.match(/^\s*(?:[-•*]|\d+[.)])\s+(.*)$/);
+      if (item) {
+        if (!enLista) {
+          html += '<ul>';
+          enLista = true;
+        }
+        html += `<li>${item[1]}</li>`;
+      } else {
+        if (enLista) {
+          html += '</ul>';
+          enLista = false;
+        }
+        html += l.trim() ? `<p>${l}</p>` : '';
+      }
+    }
+    if (enLista) html += '</ul>';
+    return html.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
+  }
+
+  // ── Atajos y ajustes ─────────────────────────────────────
+
+  usarAtajo(mensaje: string) {
+    this.send(mensaje);
+  }
+
+  alternarVoz() {
+    this.vozRespuestas.update((v) => !v);
+    localStorage.setItem('jarvis_voz_texto', this.vozRespuestas() ? '1' : '0');
+  }
+
+  limpiar() {
+    this.cancel();
+    this.jarvis.clear();
+    this.mode.set('voice');
+  }
+
   // ── Saludo y reloj ────────────────────────────────────────
+
+  /** «miércoles 25 de noviembre» (sin depender del idioma registrado en Angular) */
+  fecha = computed(() =>
+    this.now().toLocaleDateString('es-CO', {
+      weekday: 'long',
+      day: 'numeric',
+      month: 'long',
+    }),
+  );
 
   get greeting(): string {
     const h = this.now().getHours();
@@ -160,30 +305,30 @@ export class HomeComponent implements OnInit, OnDestroy {
   }
 
   /**
-   * "Jarvis" → "Sí, señor." y escucha. Si en 2 s no dice nada:
-   * "¿En qué le puedo ayudar, señor?" y escucha otra vez (6 s). Si sigue en silencio, vuelve a esperar.
+   * Wake word «Jarvis»:
+   *  · «Jarvis, preséntate» (todo seguido) → atiende la orden de una vez, sin decir nada antes.
+   *  · Solo «Jarvis» → escucha en silencio 2 s. Si no dice nada: «Sí, señor.» y escucha otra vez (6 s).
    */
-  async atenderWakeWord() {
+  async atenderWakeWord(comando = '') {
     const sesion = ++this.sesion;
     const vigente = () => sesion === this.sesion;
     this.mode.set('voice');
     this.wakeWord.pause();
     try {
-      this.sphereState.set('speaking');
-      await this.voice.speak('Sí, señor.');
-      if (!vigente()) return;
-
-      this.sphereState.set('listening');
-      let texto = await this.voice.listen(2000);
-      if (!vigente()) return;
-
-      if (texto === SILENCIO) {
-        this.sphereState.set('speaking');
-        await this.voice.speak('¿En qué le puedo ayudar, señor?');
-        if (!vigente()) return;
+      let texto = comando;
+      if (!texto) {
         this.sphereState.set('listening');
-        texto = await this.voice.listen(6000);
+        texto = await this.voice.listen(2000);
         if (!vigente()) return;
+
+        if (texto === SILENCIO || !texto.trim()) {
+          this.sphereState.set('speaking');
+          await this.voice.speak('Sí, señor.');
+          if (!vigente()) return;
+          this.sphereState.set('listening');
+          texto = await this.voice.listen(6000);
+          if (!vigente()) return;
+        }
       }
 
       if (texto !== SILENCIO && texto.trim()) {
@@ -248,8 +393,9 @@ export class HomeComponent implements OnInit, OnDestroy {
     this.modes.refresh(); // por si el mensaje inició o terminó un modo
 
     const reply = this.lastReply();
-    // En modo voz responde hablando; en el chat solo si la pregunta llegó por voz
-    if (reply && (this.mode() === 'voice' || spoken)) {
+    this.cargarContexto(); // el mensaje pudo cambiar el horario o el modo
+    // Habla si la pregunta llegó por voz, o si el señor activó la lectura de lo escrito (🔊)
+    if (reply && (spoken || this.vozRespuestas())) {
       this.sphereState.set('speaking');
       await this.voice.speak(this.lastVoice() || reply); // con [pausa breve] si la trae
     }
@@ -262,7 +408,7 @@ export class HomeComponent implements OnInit, OnDestroy {
     this.sphereState.set('thinking');
     const reply = await this.jarvis.playMusic(id);
     this.scrollToBottom();
-    if (reply && this.mode() === 'voice') {
+    if (reply && this.vozRespuestas()) {
       this.sphereState.set('speaking');
       await this.voice.speak(reply.content);
     }
