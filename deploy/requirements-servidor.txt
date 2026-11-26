@@ -18,3 +18,4 @@ pypdf
 psutil
 yt-dlp
 tzdata
+sqlalchemy

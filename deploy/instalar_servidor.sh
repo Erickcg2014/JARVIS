@@ -67,7 +67,7 @@ echo
 cat ~/.ssh/jarvis_deploy.pub
 echo
 read -rp "Presione Enter cuando la haya agregado… "
-until ssh -T git@github.com 2>&1 | grep -q "successfully authenticated"; do
+until { ssh -T git@github.com 2>&1 || true; } | grep -q "successfully authenticated"; do
   read -rp "GitHub aún no acepta la llave. Revise y presione Enter para reintentar… "
 done
 
