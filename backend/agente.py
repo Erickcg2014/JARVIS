@@ -47,9 +47,10 @@ def _log(texto: str):
         pass
 
 
-if sys.stdout is None:                         # pythonw: print() no debe romper nada
-    sys.stdout = open(os.devnull, "w")
-    sys.stderr = open(os.devnull, "w")
+if sys.stdout is None:                         # pythonw (tarea oculta): no hay consola
+    # UTF-8 obligatorio: con la codificación de Windows (cp1252) un print con emoji tumbaba el agente
+    sys.stdout = open(os.devnull, "w", encoding="utf-8")
+    sys.stderr = open(os.devnull, "w", encoding="utf-8")
 
 from dotenv import load_dotenv  # noqa: E402
 
@@ -244,3 +245,6 @@ if __name__ == "__main__":
         asyncio.run(principal())
     except KeyboardInterrupt:
         pass
+    except BaseException:
+        _log("💥 El agente se cerró por un error:\n" + traceback.format_exc())
+        raise

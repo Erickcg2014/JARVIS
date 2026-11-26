@@ -1,9 +1,14 @@
 {
-  "name": "frontend",
-  "short_name": "frontend",
+  "name": "Jarvis",
+  "short_name": "Jarvis",
+  "description": "Asistente personal del señor Erick",
+  "lang": "es-CO",
   "display": "standalone",
+  "orientation": "portrait",
   "scope": "./",
   "start_url": "./",
+  "background_color": "#05080d",
+  "theme_color": "#05080d",
   "icons": [
     {
       "src": "icons/icon-72x72.png",
