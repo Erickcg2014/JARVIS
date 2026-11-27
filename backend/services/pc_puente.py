@@ -30,8 +30,8 @@ router = APIRouter(tags=["agente"])
 APAGADO = "Su PC está apagado o desconectado, señor; eso lo hago cuando vuelva a estar en línea."
 
 # Atajos y herramientas que se ejecutan en el PC
-ATAJOS_PC = {"gba", "reunion", "pc", "actas"}
-HERRAMIENTAS_PC = {"orden_pc", "configurar_jarvis", "crear_documento", "hacer_acta"}
+ATAJOS_PC = {"gba", "reunion", "agente", "pc", "actas"}
+HERRAMIENTAS_PC = {"orden_pc", "configurar_jarvis", "crear_documento", "hacer_acta", "agente_programador"}
 
 
 class PCDesconectado(Exception):
@@ -131,6 +131,9 @@ async def _recibir(msg: dict):
                 fut.set_exception(ErrorRemoto(msg.get("error", "error en el PC")))
     elif tipo == "estado":
         estado.update(msg.get("datos") or {})
+    elif tipo == "errores":
+        from . import errores
+        errores.aplicar_remoto(msg)
     elif tipo == "notificar" and _notify:
         await _notify(msg["datos"])
     elif tipo == "documento":

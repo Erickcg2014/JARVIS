@@ -69,6 +69,8 @@ async def startup():
     if ROL == "agente":
         return                       # el agente arranca con iniciar_agente() (backend/agente.py)
     print(f"🧭 Jarvis en modo «{ROL}»")
+    from .services import errores
+    errores.instalar_captura()           # «❌ …» y tracebacks → para el agente programador
     if ROL == "servidor":
         pc_puente.instalar_proxies()     # filtro, bloqueos y música se ejecutan en el PC
     init_db()
@@ -113,6 +115,9 @@ async def startup():
     reunion_service.set_notify(notify_all)       # grabación de reuniones
     if ROL == "local":
         asyncio.create_task(proyectos.vigilar_tareas())   # en el servidor esto lo hace el agente
+        from .services import agente_dev
+        agente_dev.set_notify(notify_all)
+        asyncio.create_task(agente_dev.vigilar())
     else:
         # Cada vez que el PC se conecta: reaplica el bloqueo nocturno y el modo activo
         pc_puente.al_conectar(bienestar_service.aplicar_noche)
@@ -183,6 +188,9 @@ async def iniciar_agente(notificar, enviar_texto, enviar_documento):
     for servicio in (proyectos, actas_service, reunion_service):
         servicio.set_notify(notificar)
     asyncio.create_task(proyectos.vigilar_tareas())
+    from .services import agente_dev
+    agente_dev.set_notify(notificar)
+    asyncio.create_task(agente_dev.vigilar())          # agente programador (Claude Code)
     scheduler.init_scheduler()                           # solo los trabajos del PC (GBA)
     try:
         await blocker.aplicar_filtro_adulto()           # el filtro protege aunque no haya servidor

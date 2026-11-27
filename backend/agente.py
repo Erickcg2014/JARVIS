@@ -77,14 +77,18 @@ _cola: collections.deque = collections.deque(maxlen=100)     # avisos mientras n
 async def _enviar(msg: dict):
     texto = json.dumps(msg, ensure_ascii=False, default=str)
     if _ws is None:
-        if msg.get("tipo") in ("notificar", "documento"):
+        if msg.get("tipo") in ("notificar", "documento", "errores"):
             _cola.append(texto)
         return
     try:
         await _ws.send(texto)
     except Exception:
-        if msg.get("tipo") in ("notificar", "documento"):
+        if msg.get("tipo") in ("notificar", "documento", "errores"):
             _cola.append(texto)
+
+
+async def _error_al_servidor(datos: dict):
+    await _enviar({"tipo": "errores", **datos})
 
 
 async def notificar(data: dict):
@@ -234,6 +238,8 @@ async def principal():
     if not TOKEN:
         _log("❌ Falta AGENTE_TOKEN en el .env del PC")
         return
+    from backend.services import errores
+    errores.instalar_captura(remoto=_error_al_servidor)   # los errores del PC se guardan en el servidor
     await main.iniciar_agente(notificar, enviar_texto, enviar_documento)
     asyncio.create_task(_cada(30, reportar_estado))
     await conectar()

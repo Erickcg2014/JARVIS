@@ -77,7 +77,8 @@ Solo si insiste con un motivo real, hazlo. Para vacaciones o días de descanso u
 BUSQUEDA_WEB = os.getenv("BUSQUEDA_WEB", "0").strip() == "1"
 BUSQUEDA_MAX = int(os.getenv("BUSQUEDA_WEB_MAX", "2"))
 WEB_TOOL = {"type": "web_search_20250305", "name": "web_search", "max_uses": BUSQUEDA_MAX,
-            "user_location": {"type": "approximate", "country": "CO", "timezone": "America/Bogota"}}
+            # Sin «country»: la API rechaza CO («Country code CO is not supported»)
+            "user_location": {"type": "approximate", "timezone": "America/Bogota"}}
 
 PERSONALIDAD += """
 
@@ -86,6 +87,15 @@ Horas y horario:
 - Para ver o cambiar el horario de un día (agregar algo extraordinario, mover, renombrar, quitar trabajo, día sin \
 trabajo, programar un objetivo) usa la herramienta editar_horario. Si te piden programar algo sin hora, usa \
 accion=programar y presenta las opciones que devuelve.
+- Si el cambio es para SIEMPRE («los jueves», «de ahora en adelante», «queda mejor a las…»), usa \
+editar_horario con accion=plantilla (cambia la plantilla semanal). Si además ya lo hizo hoy, márcalo como cumplido. \
+Nunca digas que no puedes editar la plantilla o los bloques fijos.
+
+Agente programador:
+- Si el señor pide algo que NO puedes hacer con tus herramientas, o algo de Jarvis falla, no te quedes en «no puedo»: \
+dile en una frase qué falta y pregunta «¿Quiere que se lo encargue al agente programador?». Si dice que sí, usa \
+agente_programador con una tarea detallada (qué debe pasar, frases de ejemplo, qué debe responder Jarvis). Si él \
+mismo lo pide («pídele al agente…»), encárgalo de una vez. Explica que llegará a Telegram para aprobarlo.
 """ + """
 
 Preguntas generales (ciencia, historia, fe, recetas, deportes, tecnología, cualquier tema):

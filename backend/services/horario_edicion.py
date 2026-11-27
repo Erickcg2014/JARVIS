@@ -7,6 +7,8 @@ backend/services/horario_edicion.py — Cambios al horario (por voz, Telegram o 
   sin_trabajo(fecha)                      «mañana no trabajo»
   gimnasio_temprano(fecha)
   programar(título, fecha, hora?, reemplaza?)   sin hora → propone opciones (hoy / en lugar de… / otro día)
+  cambiar_plantilla(actividad, dia?, hora?, minutos?, titulo?, dias?)
+                                          «la misa de los jueves pásala a las 5 p. m.» (cambio PERMANENTE)
 
 Lo que el señor agrega o ajusta queda «fijo»: al replanear no se toca. Lo flexible que choca se reacomoda;
 lo fijo (misa, aseo…) no se mueve y se avisa.
@@ -283,3 +285,70 @@ def parsear_hora(texto: str) -> str | None:
     if not (0 <= h < 24 and 0 <= mi < 60):
         return None
     return f"{h:02d}:{mi:02d}"
+
+
+DIAS_TXT = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"]
+
+
+def _buscar_en_plantilla(texto: str, dia: int | None) -> tuple[list[dict], list[dict]]:
+    """Actividades de la plantilla que coinciden con el texto (y con el día, si lo dio)."""
+    acts = pl.plantilla()["actividades"]
+    t = norm(texto)
+    clave = clave_de(texto)
+    cands = [a for a in acts if a["clave"] == clave] if clave else []
+    if clave and clave.startswith("aseo"):
+        cands = [a for a in acts if a["clave"].startswith("aseo")]
+    if not cands:
+        cands = [a for a in acts if t and (t in norm(a["titulo"]) or norm(a["titulo"]) in t
+                                            or t.replace(" ", "_") in a["clave"])]
+    if not cands:                                      # palabra por palabra («misa», «sacha», «cama»…)
+        palabras = [w for w in t.split() if len(w) > 3]
+        cands = [a for a in acts if any(w in norm(a["titulo"]) or w in a["clave"] for w in palabras)]
+    con_dia = [a for a in cands if dia is None or dia in (a.get("dias") or [])]
+    return cands, con_dia
+
+
+async def cambiar_plantilla(actividad: str, dia: int | None = None, hora: str | None = None,
+                            minutos: int | None = None, titulo: str | None = None,
+                            dias: list[int] | None = None) -> dict:
+    """Cambio PERMANENTE en la plantilla semanal (todas las semanas). Rehace desde mañana."""
+    import json
+    cands, con_dia = _buscar_en_plantilla(actividad, dia)
+    if not cands:
+        return {"texto": f"No encontré «{actividad}» en la plantilla del horario."}
+    if not con_dia:
+        cuando = ", ".join(f"{a['titulo']} ({'/'.join(DIAS_TXT[d] for d in a.get('dias', []))})" for a in cands)
+        return {"texto": f"«{actividad}» no está los {DIAS_TXT[dia]}. En la plantilla tengo: {cuando}."}
+    if len(con_dia) > 1:
+        cuando = "; ".join(f"{a['titulo']}: {'/'.join(DIAS_TXT[d] for d in a.get('dias', []))}"
+                           f"{' ' + pl.h12(a['hora']) if a.get('hora') else ''}" for a in con_dia)
+        return {"texto": f"Hay varias actividades así ({cuando}). ¿Cuál cambio? Indique el día."}
+    a = con_dia[0]
+    if hora and not a.get("hora"):
+        return {"texto": f"{a['titulo']} es flexible (Jarvis le busca espacio cada semana), no tiene hora fija. "
+                         "Puedo programarla un día concreto a esa hora con «programar» o «agregar»."}
+    P = pl.plantilla()
+    obj = next(x for x in P["actividades"] if x["clave"] == a["clave"])
+    cambios = []
+    if hora:
+        cambios.append(f"hora {pl.h12(obj['hora'])} → {pl.h12(hora)}")
+        obj["hora"] = hora
+    if minutos:
+        cambios.append(f"duración {obj.get('duracion')} → {minutos} min")
+        obj["duracion"] = int(minutos)
+    if titulo:
+        cambios.append(f"nombre «{obj['titulo']}» → «{titulo}»")
+        obj["titulo"] = titulo
+    if dias is not None:
+        dias = sorted({int(d) for d in dias if 0 <= int(d) <= 6})
+        if dias:
+            cambios.append(f"días {'/'.join(DIAS_TXT[d] for d in obj.get('dias', []))} → "
+                           f"{'/'.join(DIAS_TXT[d] for d in dias)}")
+            obj["dias"] = dias
+    if not cambios:
+        return {"texto": "No me dijo qué cambiar (hora, duración, nombre o días)."}
+    pl.ARCHIVO_PLANTILLA.write_text(json.dumps(P, ensure_ascii=False, indent=2), encoding="utf-8")
+    manana = pdb.hoy() + timedelta(days=1)
+    await pl.armar_semana(manana)
+    return {"texto": f"✅ Cambio permanente en {obj['titulo']}: " + "; ".join(cambios) +
+                     ". Ya rehice el horario desde mañana; las próximas semanas salen así.".replace("m..", "m.")}

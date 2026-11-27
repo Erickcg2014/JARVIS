@@ -21,6 +21,17 @@ DIAS = {"type": "array", "items": {"type": "integer", "minimum": 0, "maximum": 6
 
 TOOLS = [
     {
+        "name": "agente_programador",
+        "description": "Encarga al AGENTE PROGRAMADOR (Claude Code en el PC del señor) que cambie el código de Jarvis: "
+                       "para hacer algo que Jarvis todavía no sabe hacer, o para arreglar algo que falla. Trabaja en "
+                       "una rama aparte y el señor aprueba con el botón «Aplicar» en Telegram (nada se aplica solo). "
+                       "Úsala SOLO después de que el señor diga que sí (o si él lo pide directamente). En 'tarea' "
+                       "describe con detalle qué debe hacer Jarvis, con ejemplos de frases del señor y lo esperado.",
+        "input_schema": {"type": "object", "properties": {
+            "tarea": {"type": "string", "description": "Qué debe implementar o arreglar, en detalle"}},
+            "required": ["tarea"]},
+    },
+    {
         "name": "editar_horario",
         "description": "Ve o cambia el horario día a día del señor (el que se le presenta a las 8 p. m. y se guarda en "
                        "Google Calendar a las 10 p. m.). Primero usa accion='ver' con la fecha para conocer los ids. "
@@ -34,10 +45,18 @@ TOOLS = [
                        "- sin_trabajo: (fecha) día sin trabajo (permiso, cumpleaños, festivo no oficial)\n"
                        "- programar: (titulo de un objetivo, fecha) sin hora → devuelve opciones (ese día, en lugar "
                        "de otra actividad —dice si es recomendable— u otro día) para que el señor elija.\n"
+                       "- plantilla: cambio PERMANENTE de una actividad que se repite cada semana (misa, aseo, gimnasio, "
+                       "despertar, cama…): titulo = la actividad, dia = día de la semana si hay varias (0 lunes … 6 "
+                       "domingo), y lo que cambia: hora (HH:MM 24 h), minutos, nuevo_titulo y/o dias. Úsala cuando "
+                       "diga «siempre», «los jueves», «de ahora en adelante», «queda mejor a las…». NUNCA digas que "
+                       "no puedes cambiar la plantilla: usa esta acción.\n"
                        "Responde al señor con las horas en formato 12 h (3:00 p. m.).",
         "input_schema": {"type": "object", "properties": {
             "accion": {"type": "string", "enum": ["ver", "agregar", "mover", "renombrar", "quitar", "quitar_trabajo",
-                                                  "sin_trabajo", "programar"]},
+                                                  "sin_trabajo", "programar", "plantilla"]},
+            "dia": {"type": "integer", "description": "0 lunes … 6 domingo (acción plantilla)"},
+            "dias": {"type": "array", "items": {"type": "integer"}, "description": "nuevos días (acción plantilla)"},
+            "nuevo_titulo": {"type": "string"},
             "fecha": {"type": "string", "description": "AAAA-MM-DD"},
             "hora": {"type": "string", "description": "HH:MM en 24 h"},
             "minutos": {"type": "integer"},
@@ -358,7 +377,7 @@ def memoria() -> list[dict]:
     return pdb.filas("SELECT id, hecho FROM memoria ORDER BY id")
 
 
-MUTANTES = {"editar_horario", "crear_documento", "hacer_acta", "plan_horario", "orden_pc", "configurar_jarvis", "crear_objetivo", "editar_objetivo", "registrar_avance", "deshacer_registro", "crear_bloque",
+MUTANTES = {"agente_programador", "editar_horario", "crear_documento", "hacer_acta", "plan_horario", "orden_pc", "configurar_jarvis", "crear_objetivo", "editar_objetivo", "registrar_avance", "deshacer_registro", "crear_bloque",
             "eliminar_bloque", "accion_bloque", "iniciar_modo", "crear_tarea", "recordar", "olvidar"}
 
 
@@ -381,6 +400,9 @@ async def _editar_horario(args: dict, ctx: dict) -> dict:
         r = await ed.quitar_trabajo(fecha, args.get("parte") or "manana")
     elif acc == "sin_trabajo":
         r = await ed.sin_trabajo(fecha)
+    elif acc == "plantilla":
+        r = await ed.cambiar_plantilla(args.get("titulo") or "", args.get("dia"), args.get("hora"),
+                                       args.get("minutos"), args.get("nuevo_titulo"), args.get("dias"))
     elif acc == "programar":
         r = await ed.programar(args.get("titulo") or "", fecha, args.get("hora"), None, args.get("minutos"))
         if r.get("botones"):
@@ -508,6 +530,11 @@ async def ejecutar(nombre: str, args: dict, ctx: dict) -> dict:
 
         if nombre == "editar_horario":
             return await _editar_horario(args, ctx)
+        if nombre == "agente_programador":
+            from . import agente_dev
+            if args.get("op") == "errores":
+                return {"resultado": await agente_dev.encargar("", "errores", args.get("errores") or [])}
+            return {"resultado": await agente_dev.encargar(args.get("tarea") or "")}
 
         if nombre == "orden_pc":
             from . import pc_atajos

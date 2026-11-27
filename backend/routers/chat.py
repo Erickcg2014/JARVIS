@@ -19,7 +19,7 @@ from pydantic import BaseModel
 
 from ..services import (ai_service, bienestar_service, crecimiento_service, metricas, modes_service, music_service,
                         actas_service, finanzas_atajos, identidad, pc_atajos, personas_service, dichos, actividades_gba, horario_atajos, registro_rapido, reunion_service,
-                        voz_service)
+                        voz_service, agente_dev, errores)
 
 from ..services import pc_puente
 from ..services.seguridad import ROL
@@ -31,7 +31,10 @@ from ..services.music_service import norm as metricas_norm
 
 # Órdenes que necesitan el PC encendido (si está apagado se responde al instante, sin gastar IA)
 PIDE_PC = _re.compile(r"^(?:oye |hey )?(?:jarvis )?(?:abre|abreme|abrir|ejecuta|lanza|inicia la rutina|corre la rutina|"
-                      r"graba|empieza a grabar|reunion\b|termino la reunion|cierra|preguntale a claude|"
+                      r"graba|empieza a grabar|reunion\b|(?:ya )?(?:termin|acab|finaliz|deten|para\b|parar|corta|fin de)\w* "
+                      r"(?:(?:de|con) )?(?:(?:la|el) )?(?:reunion|grabacion|grabar)|(?:haz|hazme|genera|prepara) (?:el |un )?acta|"
+                      r"cierra|preguntale a claude|(?:pidele|pide|encargale|encarga|dile) al agente|agente (?:aplicar|cambios|descartar) |"
+                      r"(?:que esta haciendo|que hace|como va|estado del|cancela la tarea del) (?:el )?agente|"
                       r"haz commit|haz push|realiza la cuenta de cobro|anota en gba|gba\s*:)")
 
 ATAJOS = [
@@ -40,6 +43,8 @@ ATAJOS = [
     ("dichos", dichos.manejar),               # «guarda este dicho: …» · «dime un dicho»
     ("gba", actividades_gba.manejar),         # «anota en GBA: …» · «realiza la cuenta de cobro» · correo semanal
     ("reunion", reunion_service.manejar),
+    ("agente", agente_dev.manejar),           # «pídele al agente que…» · botones Aplicar / Descartar (en el PC)
+    ("errores", errores.manejar),             # «¿qué errores hubo hoy?» · «revisa los errores»
     ("bienestar", bienestar_service.manejar),
     ("registro", registro_rapido.manejar),
     ("pc", pc_atajos.manejar),

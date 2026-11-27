@@ -249,29 +249,34 @@ async def precalentar():
     print("🎙️ Voz de Jarvis lista (Fish Audio)")
 
 
-def partir(texto: str, maximo: int = 260, primero: int = 90) -> list[str]:
-    """Divide en trozos por frases. El primero es corto (una frase, o hasta una coma) para que
-    el audio empiece pronto; mientras suena, la app descarga el resto."""
+def partir(texto: str, maximo: int = 260, primero: int = 110, segundo: int = 150) -> list[str]:
+    """Divide en trozos por frases, de tamaño creciente (≈110 → 150 → 260 caracteres).
+    El primero suena pronto y dura lo suficiente para que, mientras suena, la app genere el
+    segundo; el segundo es corto por lo mismo. Así no queda una pausa larga tras las primeras
+    palabras (antes el primero podía ser solo «Señor, la grabación se detuvo,» y el segundo
+    un bloque de 260 que tardaba varios segundos en generarse)."""
     texto = limpiar_para_voz(texto)
     frases = [f.strip() for f in re.split(r"(?<=[.!?:;])\s+|\n+", texto) if f.strip()]
-    if not frases:
-        return []
-    trozos = []
-    f0 = frases[0]
-    if len(f0) > primero:                       # frase larga: corta en la primera coma razonable
-        corte = f0.find(", ", 25, primero + 40)
-        if corte > 0:
-            trozos.append(f0[:corte + 1])
-            frases[0] = f0[corte + 2:]
-    if not trozos:
-        trozos.append(frases.pop(0))
-    actual = ""
-    for frase in frases:
-        if actual and len(actual) + len(frase) + 1 > maximo:
+    piezas = []
+    for f in frases:                              # frases muy largas: se parten en comas
+        while len(f) > maximo:
+            corte = f.rfind(", ", 60, maximo)
+            if corte < 0:
+                corte = f.rfind(" ", 60, maximo)
+            if corte < 0:
+                break
+            piezas.append(f[:corte + 1].strip())
+            f = f[corte + 1:].strip()
+        if f:
+            piezas.append(f)
+    trozos, actual = [], ""
+    for pieza in piezas:
+        limite = primero if not trozos else segundo if len(trozos) == 1 else maximo
+        if actual and len(actual) + len(pieza) + 1 > limite:
             trozos.append(actual)
-            actual = frase
+            actual = pieza
         else:
-            actual = f"{actual} {frase}".strip()
+            actual = f"{actual} {pieza}".strip()
     if actual:
         trozos.append(actual)
     return trozos

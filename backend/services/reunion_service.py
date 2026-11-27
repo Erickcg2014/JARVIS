@@ -18,8 +18,10 @@ voz no quede en la grabación.
 Requiere (venv de Jarvis):  pip install soundcard soundfile numpy
 """
 import asyncio
+import json
 import re
-import threading
+import subprocess
+import sys
 import time
 from datetime import datetime
 from pathlib import Path
@@ -57,25 +59,6 @@ def _a_16k(x):
         x = x.mean(axis=1)
     n = len(x) - len(x) % 3
     return x[:n].reshape(-1, 3).mean(axis=1).astype(np.float32) if n else np.zeros(0, np.float32)
-
-
-def _grabar_pista(nombre: str, abrir_micro, ruta: Path, parar: threading.Event, errores: list):
-    """Hilo: graba una fuente y escribe en FLAC a medida que llega (no ocupa RAM)."""
-    try:
-        import soundfile as sf
-        try:
-            import pythoncom                                   # Windows: COM por hilo
-            pythoncom.CoInitialize()
-        except Exception:
-            pass
-        micro = abrir_micro()
-        with sf.SoundFile(str(ruta), "w", samplerate=FS_SALIDA, channels=1, format="FLAC") as archivo, \
-                micro.recorder(samplerate=FS_CAPTURA, blocksize=1024) as rec:
-            while not parar.is_set():
-                archivo.write(_a_16k(rec.record(numframes=BLOQUE)))
-                _estado[f"nivel_{nombre}"] = time.time()
-    except Exception as e:
-        errores.append(f"{nombre}: {e}")
 
 
 def _mezclar(pistas: list[Path], destino: Path, ganancias: list[float]):
@@ -127,20 +110,25 @@ def iniciar(titulo: str | None = None, solo_sistema: bool = False) -> str:
     base = f"{ahora:%Y-%m-%d_%H%M}_{re.sub(r'[^A-Za-z0-9áéíóúñÁÉÍÓÚÑ_-]+', '_', titulo)[:40]}"
     tmpdir = carpeta / ".grabando"
     tmpdir.mkdir(exist_ok=True)
-    parar = threading.Event()
-    errores: list = []
     pistas = {"sistema": tmpdir / f"{base}_sistema.flac"}
-    fuentes = {"sistema": lambda: sc.get_microphone(id=str(sc.default_speaker().name), include_loopback=True)}
     if not solo_sistema:
         pistas["micro"] = tmpdir / f"{base}_micro.flac"
-        fuentes["micro"] = sc.default_microphone
-    hilos = [threading.Thread(target=_grabar_pista, args=(n, fuentes[n], pistas[n], parar, errores), daemon=True)
-             for n in pistas]
-    for h in hilos:
-        h.start()
+    senal = tmpdir / f"{base}.parar"
+    errores = tmpdir / f"{base}_errores.json"
+    cfg = tmpdir / f"{base}.json"
+    for f in (senal, errores):
+        f.unlink(missing_ok=True)
+    cfg.write_text(json.dumps({"pistas": {n: str(r) for n, r in pistas.items()}, "parar": str(senal),
+                               "errores": str(errores), "max_segundos": MAX_HORAS * 3600 + 120},
+                              ensure_ascii=False), encoding="utf-8")
+    # Proceso aparte: la captura de audio no congela al agente (ni su conexión con el servidor)
+    with open(tmpdir / f"{base}.log", "wb") as log:
+        proc = subprocess.Popen([sys.executable, str(Path(__file__).with_name("grabador_reunion.py")), str(cfg)],
+                                cwd=str(tmpdir), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=log,
+                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     _estado.clear()
     _estado.update(activa=True, titulo=titulo, inicio=ahora, base=base, carpeta=carpeta, pistas=pistas,
-                   parar=parar, hilos=hilos, errores=errores)
+                   proc=proc, senal=senal, errores_json=errores, cfg=cfg)
     asyncio.get_running_loop().create_task(_vigilar())
     microfono = "" if solo_sistema else f" y su micrófono ({sc.default_microphone().name})"
     return (f"🔴 Grabando «{titulo}»: audio de la llamada{microfono}. Mientras grabo no hablo por los "
@@ -150,8 +138,11 @@ def iniciar(titulo: str | None = None, solo_sistema: bool = False) -> str:
 async def _vigilar():
     """Corta a las 4 h y avisa si una pista falla al arrancar."""
     await asyncio.sleep(5)
-    if _estado.get("errores"):
-        await _avisar("⚠️ Problema al grabar: " + "; ".join(_estado["errores"]))
+    err = _leer_errores()
+    if err:
+        await _avisar("⚠️ Problema al grabar: " + "; ".join(err))
+    elif grabando() and _estado["proc"].poll() is not None:
+        await _avisar("⚠️ La grabación se cerró sola al arrancar. Revise el micrófono / los parlantes.")
     while grabando():
         if (datetime.now() - _estado["inicio"]).total_seconds() > MAX_HORAS * 3600:
             await _avisar(f"⏹️ La grabación llegó a {MAX_HORAS} h y la detuve.")
@@ -160,14 +151,27 @@ async def _vigilar():
         await asyncio.sleep(30)
 
 
+def _leer_errores() -> list:
+    ruta = _estado.get("errores_json")
+    try:
+        return json.loads(ruta.read_text(encoding="utf-8")) if ruta and ruta.exists() else []
+    except Exception:
+        return []
+
+
 async def detener(hacer_acta: bool = True) -> str:
     if not grabando():
         return "No estoy grabando ninguna reunión."
     e = dict(_estado)
-    e["parar"].set()
-    for h in e["hilos"]:
-        await asyncio.to_thread(h.join, 5)
+    e["senal"].write_text("parar", encoding="utf-8")
+    try:
+        await asyncio.to_thread(e["proc"].wait, 20)
+    except subprocess.TimeoutExpired:
+        e["proc"].kill()
+    e["errores"] = _leer_errores()
     _estado.clear()
+    for f in (e["senal"], e["cfg"], e["errores_json"]):
+        f.unlink(missing_ok=True)
     minutos = int((datetime.now() - e["inicio"]).total_seconds() / 60)
     destino = e["carpeta"] / f"{e['base']}.flac"
     orden = ["sistema", "micro"]
@@ -205,8 +209,10 @@ async def manejar(texto: str, origen: str = "pc") -> dict | None:
     t = re.sub(r"\s+", " ", t)
     if re.fullmatch(r"(?:estoy grabando|estas grabando|sigues grabando|estado de la grabacion)", t):
         return {"respuesta": estado(), "accion": None}
-    if re.fullmatch(r"(?:termino|termina|se acabo|acabo|finaliza|finalizo|deten|para|detener|corta)\s+"
-                    r"(?:la\s+)?(?:reunion|grabacion)(?:\s+sin\s+acta)?", t):
+    if re.fullmatch(r"(?:ya\s+)?(?:termino|termine|terminamos|termina|terminar|se acabo|acabo|acabamos|finaliza|"
+                    r"finalizo|finalizar|deten|detente|para|parar|detener|corta|fin de)\s+"
+                    r"(?:con\s+|de\s+)?(?:la\s+|el\s+)?(?:reunion|grabacion|grabar)(?:\s+sin\s+acta)?"
+                    r"(?:\s+(?:gracias|por favor|jarvis))*", t):
         if metricas.es_prueba():
             return {"respuesta": "🧪 Detendría la grabación.", "accion": None}
         return {"respuesta": await detener(hacer_acta="sin acta" not in t), "accion": None}

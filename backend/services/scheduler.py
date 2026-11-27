@@ -212,6 +212,37 @@ def _gba(modulo: str, funcion: str):
     return _job
 
 
+async def revisar_errores(forzar: bool = False) -> str | None:
+    """De noche: si hubo errores nuevos, se los entrega al agente programador (Claude Code en el PC)."""
+    from . import errores, productividad_db as _pdb
+    from .seguridad import ROL
+    hoy = _pdb.hoy().isoformat()
+    if not forzar and _pdb.ajuste("errores_revisados") == hoy:
+        return None                                   # ya se entregaron hoy
+    lista = errores.pendientes()
+    if not lista:
+        return None
+    args = {"op": "errores", "errores": lista}
+    try:
+        if ROL == "servidor":
+            from . import pc_puente
+            r = await pc_puente.herramienta("agente_programador", args, {"origen": "telegram"}, False)
+        else:
+            from .herramientas import ejecutar
+            r = await ejecutar("agente_programador", args, {"origen": "telegram"})
+    except Exception as e:
+        print(f"⚠️ Revisión de errores: {e!r}")
+        return None
+    if r.get("error"):
+        return "🖥️ Su PC está apagado: el agente programador revisará los errores cuando lo encienda." if forzar else None
+    errores.marcar_enviados([e["firma"] for e in lista])
+    _pdb.guardar_ajuste("errores_revisados", hoy)
+    texto = r.get("resultado") if isinstance(r.get("resultado"), str) else str(r.get("resultado") or "")
+    if not forzar and texto:
+        await _notify("agente", texto)
+    return texto
+
+
 # ─── API pública ──────────────────────────────────────────────────────────────
 
 def init_scheduler():
@@ -230,6 +261,8 @@ def init_scheduler():
         (cierre_semanal,       CronTrigger(day_of_week="sun", hour=20, minute=30)),
         (horario_de_manana,    CronTrigger(hour=20, minute=0)),
         (guardar_calendario,   CronTrigger(hour=22, minute=0)),
+        # Agente programador: solo si hubo errores nuevos (si el PC está apagado, reintenta 1 h después)
+        (revisar_errores,      CronTrigger(hour="20-22", minute=40)),
         # GBA: cuentas de cobro, registro de actividades y correo de los miércoles
         (_gba("cuentas_cobro", "preguntar_novedades"), CronTrigger(day=24, hour=10, minute=0)),
         (_gba("cuentas_cobro", "tarea_diaria"),        CronTrigger(hour=8, minute=10)),
