@@ -52,6 +52,7 @@ Instrucciones para Claude Code cuando trabaja en este proyecto. Valen en tres ca
     - `herramientas.py`: las herramientas de Claude (`TOOLS` y `ejecutar`). Las que cambian algo van en `MUTANTES`, porque se simulan en modo prueba.
     - `identidad.py`: «preséntate».
     - `personas_service.py`: familia e invitados. El **modo invitado** nunca revela datos ni actividades del señor.
+    - `familia.py`: árbol genealógico. Guarda solo relaciones directas (padre o madre, pareja, hermano) y deduce el resto: abuelos, tíos, primos, sobrinos, suegros, yernos, cuñados, y el lado paterno o materno. El señor Erick es el nodo 0.
     - `dichos.py`.
   - **PC:**
     - `pc_atajos.py`, `pc_control.py` (apps; Gmail trabajo, personal y personal2), `proyectos.py` (proyectos, git, terminales, Claude Code), `music_service.py`.

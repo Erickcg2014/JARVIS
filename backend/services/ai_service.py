@@ -184,7 +184,9 @@ def _alternar(mensajes: list[dict]) -> list[dict]:
 
 def _contexto() -> str:
     ahora = pdb.ahora()
-    partes = [f"Ahora: {DIAS[ahora.weekday()]} {ahora.date().isoformat()}, {ahora.strftime('%H:%M')} (hora de Colombia)."]
+    partes = [f"Ahora: {DIAS[ahora.weekday()]} {ahora.date().isoformat()}, {ahora.strftime('%H:%M')} (hora de Colombia).",
+              "Quien te escribe ahora es el señor Erick (no hay visitas en este canal): trátalo siempre como «señor» "
+              "y nunca con el nombre de un familiar o invitado, aunque haya aparecido antes en la conversación."]
     try:
         hechos = pdb.filas("SELECT id, hecho FROM memoria ORDER BY id")
         if hechos:

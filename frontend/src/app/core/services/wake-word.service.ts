@@ -16,6 +16,7 @@ export class WakeWordService {
   private running = false;
   private paused = false;
   private onDetected?: () => void;
+  private alTerminar: (() => void) | null = null;
 
   constructor(private zone: NgZone) {}
 
@@ -48,7 +49,7 @@ export class WakeWordService {
           this.pendiente = {
             indice: i,
             texto: m[1],
-            timer: setTimeout(() => this.disparar(), 1800),
+            timer: setTimeout(() => this.disparar(), 2000),
           };
         } else {
           this.pendiente.texto = m[1];
@@ -59,6 +60,9 @@ export class WakeWordService {
     };
 
     this.recognition.onend = () => {
+      const avisar = this.alTerminar;
+      this.alTerminar = null;
+      avisar?.(); // pause() espera este momento para soltar el micrófono
       if (this.running && !this.paused) {
         setTimeout(() => {
           try {
@@ -112,11 +116,31 @@ export class WakeWordService {
     this.recognition = null;
   }
 
-  /** Suelta el micrófono un momento (mientras Jarvis escucha un comando) */
-  pause() {
-    if (!this.running || this.paused) return;
+  /**
+   * Suelta el micrófono un momento (mientras Jarvis escucha un comando). Resuelve cuando el navegador
+   * ya lo soltó: si el otro reconocimiento arranca antes, Chrome lo ignora y «Jarvis» solo no funcionaba.
+   */
+  pause(): Promise<void> {
+    if (!this.running || this.paused) return Promise.resolve();
     this.paused = true;
-    this.recognition?.abort();
+    if (this.pendiente) clearTimeout(this.pendiente.timer);
+    this.pendiente = null;
+    return new Promise((resolve) => {
+      const listo = () => {
+        clearTimeout(t);
+        resolve();
+      };
+      const t = setTimeout(() => {
+        this.alTerminar = null;
+        resolve();
+      }, 800);
+      this.alTerminar = listo;
+      try {
+        this.recognition?.abort();
+      } catch {
+        listo();
+      }
+    });
   }
 
   /** Vuelve a escuchar el wake word después de un comando */

@@ -82,8 +82,9 @@ async def send_message(req: ChatRequest, request: Request):
     metricas.iniciar(req.mensaje, req.origen)
     try:
         respuesta = None
-        # Telegram es un canal privado: las visitas no lo ven, así que ahí no aplica el modo invitado
-        invitados = personas_service.modo_invitado() if req.origen != "telegram" else []
+        # Telegram es un canal privado: ahí siempre escribe el señor Erick (sin modo invitado en todo el mensaje)
+        personas_service.marcar_canal(req.origen)
+        invitados = personas_service.modo_invitado()
         if invitados:
             personas_service.tocar_invitados()
         candidatos = [(n, m) for n, m in ATAJOS if not (invitados and n not in PUBLICOS_CON_INVITADOS)]
@@ -105,7 +106,7 @@ async def send_message(req: ChatRequest, request: Request):
             if respuesta:
                 metricas.marcar_ruta(nombre)
                 if req.usar_memoria or invitados:
-                    canal = "invitados" if (invitados or personas_service.modo_invitado()) else req.origen
+                    canal = "invitados" if invitados else req.origen
                     ai_service.guardar_turno(req.mensaje, respuesta["respuesta"], canal)
                 break
         if (not respuesta and ROL == "servidor" and not pc_puente.en_linea()

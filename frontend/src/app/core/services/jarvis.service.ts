@@ -49,7 +49,14 @@ export class JarvisService {
 
   constructor(private http: HttpClient) {}
 
-  async send(mensaje: string): Promise<Message | null> {
+  /**
+   * @param antesDeMostrar se llama con la respuesta ANTES de mostrarla (ej. preparar la voz completa),
+   *   para que el texto y la voz aparezcan juntos. Mientras tanto se ven los puntos de «escribiendo».
+   */
+  async send(
+    mensaje: string,
+    antesDeMostrar?: (r: Message) => Promise<void>,
+  ): Promise<Message | null> {
     const texto = mensaje.trim();
     if (!texto) return null;
 
@@ -79,6 +86,13 @@ export class JarvisService {
         voz: res.voz ?? undefined,
         accion: res.accion ?? null,
       };
+      if (antesDeMostrar) {
+        try {
+          await antesDeMostrar(reply);
+        } catch {
+          /* si la voz falla, igual se muestra */
+        }
+      }
       if (reply.accion) {
         // El pedido de música tampoco debe quedar en el historial de la IA
         this.messages.update((list) => {

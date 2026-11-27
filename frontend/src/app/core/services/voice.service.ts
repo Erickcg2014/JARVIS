@@ -19,6 +19,7 @@ export class VoiceService {
   private cola: Promise<void> = Promise.resolve();
   private turno = 0; // sube al cancelar: lo encolado ya no suena
   private memoria = new Map<string, string>(); // frases cortas ya descargadas → URL del audio
+  private escuchaActiva = false;
 
   constructor() {
     this.initRecognition();
@@ -36,7 +37,7 @@ export class VoiceService {
     this.recognition = new SR();
     this.recognition.lang = 'es-ES';
     this.recognition.continuous = false;
-    this.recognition.interimResults = false;
+    this.recognition.interimResults = true; // para ver en vivo lo que va diciendo
     this.recognition.maxAlternatives = 1;
   }
 
@@ -53,11 +54,12 @@ export class VoiceService {
   // ── Escuchar ─────────────────────────────────────────────
 
   /**
-   * Escucha una frase. Con `esperaMaxMs`, si no empieza a hablar en ese tiempo
-   * se detiene y devuelve SILENCIO.
+   * Escucha una frase. Con `esperaMaxMs`, si no empieza a hablar en ese tiempo devuelve SILENCIO.
+   * Cuando el señor deja de hablar, espera `pausaFinMs` (2 s) por si continúa; si sigue hablando,
+   * se suma a la misma frase. Así no se corta «Jarvis, pon… [pausa] …la música de estudio».
    */
-  listen(esperaMaxMs?: number): Promise<string> {
-    return new Promise((resolve, reject) => {
+  listen(esperaMaxMs?: number, pausaFinMs = 2000): Promise<string> {
+    return new Promise<string>((resolve, reject) => {
       if (!this.recognition) {
         reject('Speech recognition no disponible');
         return;
@@ -67,59 +69,98 @@ export class VoiceService {
       let hablo = false;
       let terminado = false;
       let espera: any;
+      let pausa: any;
+      let texto = '';
+      let escuchando = false;
+      this.escuchaActiva = true;
 
       const fin = (valor: string) => {
         if (terminado) return;
         terminado = true;
+        this.escuchaActiva = false;
         clearTimeout(espera);
+        clearTimeout(pausa);
+        try {
+          this.recognition.abort();
+        } catch {
+          /* nada */
+        }
         this.state.set('idle');
         resolve(valor);
       };
       const callado = () => (esperaMaxMs ? SILENCIO : '');
+      const arrancar = (intento = 0) => {
+        if (terminado) return;
+        try {
+          this.recognition.start();
+          escuchando = true;
+        } catch {
+          // El micrófono aún lo tiene otro reconocimiento (el del wake word): reintenta
+          if (intento < 8) setTimeout(() => arrancar(intento + 1), 150);
+        }
+      };
 
       if (esperaMaxMs) {
         espera = setTimeout(() => {
-          if (!hablo) {
-            try {
-              this.recognition.abort();
-            } catch {
-              /* nada */
-            }
-            fin(SILENCIO);
-          }
+          if (!hablo) fin(SILENCIO);
         }, esperaMaxMs);
       }
 
       this.recognition.onspeechstart = () => {
         hablo = true;
         clearTimeout(espera);
+        clearTimeout(pausa); // siguió hablando: no se envía todavía
       };
-      this.recognition.onresult = (event: any) =>
-        fin(event.results[0][0].transcript);
+      this.recognition.onresult = (event: any) => {
+        let interino = '';
+        for (let i = event.resultIndex; i < event.results.length; i++) {
+          const r = event.results[i];
+          if (r.isFinal) texto = `${texto} ${r[0].transcript}`.trim();
+          else interino += r[0].transcript;
+        }
+        hablo = true;
+        clearTimeout(espera);
+        this.transcript.set(`${texto} ${interino}`.trim());
+      };
       this.recognition.onerror = (event: any) => {
-        if (event.error === 'no-speech' || event.error === 'aborted') {
-          fin(callado());
-        } else if (!terminado) {
+        if (['no-speech', 'aborted', 'network'].includes(event.error)) return; // onend decide
+        if (!terminado) {
           terminado = true;
+          this.escuchaActiva = false;
           clearTimeout(espera);
+          clearTimeout(pausa);
           this.state.set('idle');
           reject(event.error);
         }
       };
-      this.recognition.onend = () => fin(hablo ? '' : callado());
+      this.recognition.onend = () => {
+        escuchando = false;
+        if (terminado) return;
+        if (!texto) {
+          if (!hablo && !esperaMaxMs) {
+            fin('');
+            return;
+          }
+          if (!hablo) {
+            arrancar();
+            return;
+          } // aún dentro del tiempo de espera: sigue escuchando
+        }
+        // Terminó una frase: 2 s de margen por si continúa (se vuelve a escuchar en ese tiempo)
+        clearTimeout(pausa);
+        pausa = setTimeout(() => fin(texto || callado()), pausaFinMs);
+        arrancar();
+      };
 
-      try {
-        this.recognition.start();
-      } catch {
-        /* ya estaba iniciado */
-      }
+      arrancar();
     }).then((t) => {
-      if (t !== SILENCIO) this.transcript.set(t as string);
-      return t as string;
+      if (t !== SILENCIO) this.transcript.set(t);
+      return t;
     });
   }
 
   stopListening() {
+    this.escuchaActiva = false;
     try {
       this.recognition?.abort();
     } catch {
@@ -139,17 +180,64 @@ export class VoiceService {
     return this.cola;
   }
 
+  /**
+   * Descarga TODA la voz de un texto (los trozos en paralelo) y devuelve una función que la reproduce
+   * seguida, sin pausas. Así el mensaje y la voz salen juntos. Si tarda más de `limiteMs`, devuelve igual
+   * (lo que falte se descarga mientras suena).
+   */
+  async preparar(text: string, limiteMs = 15000): Promise<() => Promise<void>> {
+    const turno = this.turno;
+    const trozos = await this.plan(text);
+    if (!trozos.length) return async () => {};
+    if (this.proveedor() !== 'fish') {
+      return () =>
+        this.encolar(async () => {
+          for (const t of trozos) {
+            if (turno !== this.turno) return;
+            await this.decirNavegador(t);
+          }
+        });
+    }
+    const descargas = trozos.map((t) => this.descargar(t));
+    await Promise.race([
+      Promise.all(descargas),
+      new Promise((r) => setTimeout(r, limiteMs)),
+    ]);
+    return () =>
+      this.encolar(async () => {
+        for (let i = 0; i < trozos.length; i++) {
+          const url = await descargas[i];
+          if (turno !== this.turno) return;
+          if (url) await this.reproducir(url);
+          else await this.decirNavegador(trozos[i]);
+        }
+      });
+  }
+
+  private encolar(fn: () => Promise<void>): Promise<void> {
+    const turno = this.turno;
+    this.cola = this.cola.then(async () => {
+      if (turno !== this.turno) return;
+      this.state.set('speaking');
+      try {
+        await fn();
+      } finally {
+        if (turno === this.turno) this.state.set('idle');
+      }
+    });
+    return this.cola;
+  }
+
   private async decir(text: string, turno: number) {
     this.state.set('speaking');
     try {
       const trozos = await this.plan(text);
       if (!trozos.length) return;
       if (this.proveedor() === 'fish') {
-        // Descarga el siguiente trozo mientras suena el actual
-        let siguiente = this.descargar(trozos[0]);
+        // Todos los trozos se piden a la vez: cuando termina uno, el siguiente ya está listo
+        const descargas = trozos.map((t) => this.descargar(t));
         for (let i = 0; i < trozos.length; i++) {
-          const url = await siguiente;
-          if (i + 1 < trozos.length) siguiente = this.descargar(trozos[i + 1]);
+          const url = await descargas[i];
           if (turno !== this.turno) return;
           if (url) await this.reproducir(url);
           else await this.decirNavegador(trozos[i]); // ese trozo falló: voz de respaldo

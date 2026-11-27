@@ -16,12 +16,13 @@ import asyncio
 import json
 import random
 import re
+from contextvars import ContextVar
 from datetime import datetime, timedelta
 
 from . import productividad_db as pdb
 from .music_service import norm
 
-MIN_INVITADOS = 15
+MIN_INVITADOS = 1          # el modo invitado se apaga 1 minuto después del último mensaje con visitas
 
 # ════════════════════════════════════════════════════════════
 #  Las 3 personas especiales
@@ -145,6 +146,10 @@ def init():
                           pdb.ahora().isoformat(timespec="seconds")))
 
 
+    from . import familia
+    familia.init()
+
+
 def _personas() -> list[dict]:
     res = []
     for p in pdb.filas("SELECT * FROM personas"):
@@ -156,7 +161,9 @@ def _personas() -> list[dict]:
     return res
 
 
-TRATOS = r"(?:mi|mis|el|la|a|al|don|dona|senor|senora|joven|hermano|hermana|hermanito|mama|mami|papa|papi|madre|padre)"
+TRATOS = (r"(?:mi|mis|el|la|a|al|don|dona|senor|senora|joven|hermano|hermana|hermanito|mama|mami|papa|papi|madre|padre|"
+          r"abuelo|abuela|abuelita|abuelito|bisabuelo|bisabuela|tio|tia|tiito|tiita|primo|prima|sobrino|sobrina|"
+          r"cunado|cunada|suegro|suegra|nona|nono)")
 
 
 def buscar(texto: str) -> dict | None:
@@ -195,8 +202,18 @@ def _vigente(e: dict) -> bool:
     return bool(e.get("espera")) and e.get("hasta", "") > pdb.ahora().isoformat()
 
 
+# Telegram es privado: ahí siempre escribe el señor Erick. chat.py lo marca para todo el mensaje.
+_canal_privado: ContextVar[bool] = ContextVar("canal_privado", default=False)
+
+
+def marcar_canal(origen: str):
+    _canal_privado.set(origen == "telegram")
+
+
 def modo_invitado() -> list[str]:
-    """Nombres de los invitados presentes (vacío = Erick está solo)."""
+    """Nombres de los invitados presentes (vacío = Erick está solo, o escribe por Telegram)."""
+    if _canal_privado.get():
+        return []
     inv = pdb.ajuste("invitados_activos") or {}
     if not inv.get("nombres"):
         return []
@@ -253,10 +270,17 @@ def contexto_invitados() -> str:
     for n in nombres:
         p = buscar(n)
         if p:
-            fichas.append(f"- {p['trato']} {p['nombre']}: {p['parentesco']}. {p.get('especialidad') or ''}")
+            from . import familia
+            arbol = familia.describir(p["id"])
+            fichas.append(f"- {p['trato']} {p['nombre']}: {arbol or p['parentesco']}. {p.get('especialidad') or ''}")
         else:
             fichas.append(f"- {n}")
-    return ("MODO INVITADO: además del señor Erick están presentes y pueden hablarte:\n" + "\n".join(fichas) +
+    hablante = (pdb.ajuste("invitados_activos") or {}).get("hablante")
+    quien = (f"\nAHORA TE HABLA: {hablante} (lo dijo con «soy …»). Dirígete a esa persona."
+             if hablante else
+             "\nNO SABES QUIÉN TE HABLA: no asumas que es la última persona que saludaste. No uses nombres; "
+             "responde a todos («con gusto»). Si hace falta saberlo, pregunta «¿con quién tengo el gusto?».")
+    return ("MODO INVITADO: además del señor Erick están presentes y pueden hablarte:\n" + "\n".join(fichas) + quien +
             "\nTrátalos por su trato y nombre, con calidez y algo de humor elegante. REGLAS DE PRIVACIDAD (estrictas): "
             "no menciones finanzas, SOS, tentaciones, días limpio, filtros o bloqueos, objetivos, horario, hábitos, "
             "memorias personales ni lo que el señor Erick ha hecho o dejado de hacer (ni logros ni fallas). Si te "
@@ -298,8 +322,11 @@ def saludar(p: dict) -> str:
     cuando quedan pocos, Jarvis escribe saludos nuevos en segundo plano con los datos de la persona."""
     g = p["guiones"] = p["guiones"] or {}
     todos = [*g.get("siguientes", []), *g.get("generados", [])]
+    from . import familia
     if p["saludos"] == 0 and g.get("primera"):
         texto = random.choice(g["primera"])
+    elif p["saludos"] == 0 and familia.parentesco_con_erick(p["id"]):
+        texto = familia.presentacion(p["id"])       # primera vez de un familiar que solo estaba anotado
     elif todos:
         usados = g.setdefault("usados", [])
         libres = [x for x in todos if x not in usados] or todos
@@ -352,6 +379,10 @@ async def generar_saludos(pid: int, cantidad: int = 4) -> list[str]:
         g = p["guiones"]
         previos = [*g.get("siguientes", []), *g.get("generados", [])]
         datos = "; ".join([*(p["datos"] or []), *([p["especialidad"]] if p.get("especialidad") else [])])
+        from . import familia
+        arbol = familia.describir(pid)
+        if arbol:
+            datos += f"; familia: {arbol}"
         pedido = (
             f"Escribe {cantidad} saludos NUEVOS y distintos entre sí con los que Jarvis (asistente del señor Erick, "
             f"elegante, cálido y con humor fino, español de Colombia, trato de usted) saluda a {p['trato']} "
@@ -394,7 +425,7 @@ def _partes_invitados(texto: str) -> list[tuple[str, str]]:
     relleno = (r"^(?:(?:oye|hey)\s+)?jarvis[,.\s]+|^(?:si|sí|claro|asi es|así es|efectivamente|correcto)[,.\s]+|"
                r"^(?:esta|está|estan|están|es|son|tenemos a|tenemos|te presento a|le presento a|saluda a|saludale a|"
                r"salúdale a|saludala a|salúdala a|saluda al|estoy con|estamos con|me acompaña|me acompañan|aquí está|"
-               r"aqui esta|aquí están|aqui estan|vino|vinieron|llegó|llego|llegaron)\s+")
+               r"aqui esta|aquí están|aqui estan|vino|vinieron|llegó|llego|llegaron|soy|habla|te habla|le habla)\s+")
     for _ in range(4):                     # «sí, Jarvis, tenemos a …»: quita los rellenos en cualquier orden
         nuevo = re.sub(relleno, "", t, flags=re.I).strip()
         if nuevo == t:
@@ -413,6 +444,152 @@ def _partes_invitados(texto: str) -> list[tuple[str, str]]:
         else:
             res.append((parte, ""))
     return res
+
+
+# ── Árbol genealógico: «mi abuela Marleny, la mamá de Carlos» ──
+
+_RELLENO = (r"^(?:(?:oye|hey)\s+)?jarvis[,.\s]+|^(?:si|sí|claro|asi es|así es|efectivamente|correcto)[,.\s]+|"
+            r"^(?:esta|está|estan|están|tenemos a|tenemos|te presento a|le presento a|saluda a|saludale a|"
+            r"salúdale a|saludala a|salúdala a|saluda al|estoy con|estamos con|me acompaña|aquí está|aqui esta|"
+            r"vino|llegó|llego|soy)\s+")
+PALABRA_VISIBLE = {"mama": "mamá", "mami": "mamá", "mamita": "mamá", "madre": "madre", "papa": "papá", "papi": "papá",
+                   "papito": "papá", "padre": "padre"}
+
+
+def _sin_relleno(texto: str) -> str:
+    t = texto.strip()
+    for _ in range(4):
+        nuevo = re.sub(_RELLENO, "", t, flags=re.I).strip()
+        if nuevo == t:
+            break
+        t = nuevo
+    return t
+
+
+def _ancla(texto: str) -> int | None:
+    from . import familia
+    q = re.sub(r"\s+", " ", re.sub(r"[^\w ]", " ", norm(texto))).strip()
+    if re.fullmatch(r"(?:mi|mi persona|erick|el senor erick|senor erick|yo|mi mismo)", q):
+        return familia.YO
+    p = buscar(q)
+    return p["id"] if p else None
+
+
+def _familia_frase(frase: str) -> dict | None:
+    """Entiende una relación de familia en la frase. Devuelve {"pid", "nuevo", "ancla", "palabra"},
+    {"preguntar": texto} si falta saber de qué lado es, {"error": texto} si no cuadra, o None si no es de familia."""
+    from . import familia
+    o = _sin_relleno(frase)
+    n = re.sub(r"\s+", " ", re.sub(r"[^\w, ]", " ", norm(o))).strip(" ,")
+    rel = familia.PAL_REL
+    nom = r"[a-z]+(?: (?!es\b|que\b|quien\b|se\b)[a-z]+)?"     # «Jorge es el…»: el nombre no se come el «es»
+    termino_dicho = nombre = ancla_txt = palabra = None
+    m = re.fullmatch(rf"(?:mi |el |la )?(?:(?P<term>{familia.PAL_SIN_ANCLA}) )?(?P<nombre>{nom}),? (?:que es |quien es |es )?"
+                     rf"(?:el |la |su )(?P<rel>{rel}) (?:de|del) (?P<ancla>.+)", n)
+    if m:
+        termino_dicho, nombre, palabra, ancla_txt = m.group("term"), m.group("nombre"), m.group("rel"), m.group("ancla")
+    else:
+        m = re.fullmatch(rf"(?:el |la |su )(?P<rel>{rel}) (?:de|del) (?P<resto>.+)", n)
+        if m:
+            palabra, resto = m.group("rel"), m.group("resto")
+            if " se llama " in resto:
+                ancla_txt, nombre = resto.split(" se llama ", 1)
+            elif "," in resto:
+                ancla_txt, nombre = [x.strip() for x in resto.rsplit(",", 1)]
+                nombre = re.sub(r"^(?:que se llama|llamad[oa]) ", "", nombre)
+            else:
+                palabras = resto.split()
+                for k in (1, 2):                       # «el hermano de la señora Patricia Jorge»
+                    if len(palabras) > k and _ancla(" ".join(palabras[:-k])) is not None:
+                        ancla_txt, nombre = " ".join(palabras[:-k]), " ".join(palabras[-k:])
+                        break
+    if not palabra:
+        m = re.fullmatch(rf"mi (?P<term>{familia.PAL_SIN_ANCLA}) (?P<nombre>{nom})", n)
+        if not m:
+            return None
+        nombre, termino_dicho = m.group("nombre"), m.group("term")
+        conocido = buscar(nombre)
+        if conocido and familia.parentesco_con_erick(conocido["id"]):
+            return {"pid": conocido["id"], "nuevo": False, "ancla": None, "palabra": ""}
+        return _preguntar_ancla(nombre, termino_dicho)
+    if not nombre or not ancla_txt:
+        return None
+    nombre = nombre.strip(" ,")
+    ancla = _ancla(ancla_txt.strip(" ,"))
+    tipo, genero = familia.RELACION[palabra]
+    x = buscar(nombre)
+    if x and familia.parentesco_entre(x["id"], ancla if ancla is not None else -1):
+        return {"pid": x["id"], "nuevo": False, "ancla": ancla, "palabra": PALABRA_VISIBLE.get(palabra, palabra)}
+    if ancla is None:
+        if not x:
+            return None                              # ni la persona ni el ancla se conocen
+        # «Patricia es la hija de Rosa»: la nueva es el ancla
+        inv = {"padre": "hijo", "hijo": "padre", "hermano": "hermano", "pareja": "pareja"}[tipo]
+        nueva = familia.crear_persona(ancla_txt.replace("la senora ", "").replace("el senor ", ""),
+                                      "f" if norm(ancla_txt).split()[-1].endswith("a") else "m")
+        familia.unir(nueva["id"], inv, x["id"])
+        familia.ajustar_trato(nueva["id"])
+        return {"pid": nueva["id"], "nuevo": True, "ancla": x["id"], "palabra": "", "solo_anotar": True}
+    if not genero and termino_dicho:
+        genero = familia.SIN_ANCLA.get(termino_dicho, ("", ""))[1]
+    genero = genero or ("f" if nombre.split()[0].endswith("a") else "m")
+    nuevo = x is None
+    pid = x["id"] if x else None
+    problema = familia.conflicto(pid or -1, tipo, ancla, genero)
+    if problema:
+        quien = _ancla_nombre(ancla)
+        return {"error": f"Señor, no lo anoto: {quien} {problema}. Si me equivoqué, dígamelo de otra forma."}
+    if nuevo:
+        pid = familia.crear_persona(nombre, genero)["id"]
+    familia.unir(pid, tipo, ancla)
+    familia.ajustar_trato(pid)
+    return {"pid": pid, "nuevo": nuevo, "ancla": ancla, "palabra": PALABRA_VISIBLE.get(palabra, palabra)}
+
+
+def _ancla_nombre(pid: int) -> str:
+    from . import familia
+    p = familia._personas().get(pid, {})
+    return familia._el(p) if p else "esa persona"
+
+
+def _preguntar_ancla(nombre: str, termino: str) -> dict:
+    from . import familia
+    camino, genero = familia.SIN_ANCLA[termino]
+    hermanos = [pid for pid, (c, _) in familia.caminos().items() if c == "H"]
+    # Con un solo hermano, «mi sobrino» o «mi cuñada» no tienen duda
+    if camino in ("HD", "HP") and len(hermanos) == 1:
+        pid = familia.crear_persona(nombre, genero)["id"]
+        familia.unir(pid, "hijo" if camino == "HD" else "pareja", hermanos[0])
+        familia.ajustar_trato(pid)
+        return {"pid": pid, "nuevo": True, "ancla": None, "palabra": ""}
+    tipo = {"UU": "padre", "UUU": "padre", "UH": "hermano", "UHD": "hijo", "HD": "hijo", "HP": "pareja"}[camino]
+    pregunta = ("¿Por parte de su papá o de su mamá, señor?" if camino in ("UU", "UH") else
+                f"¿De quién es {'hija' if genero == 'f' else 'hijo'}, señor?" if tipo == "hijo" else
+                f"¿De quién es {'pareja' if tipo == 'pareja' else ('mamá' if genero == 'f' else 'papá')}, señor?")
+    _guardar_estado({"espera": "familia_ancla", "nombre": nombre, "tipo": tipo, "genero": genero,
+                     "termino": termino, "hasta": (pdb.ahora() + timedelta(minutes=3)).isoformat()})
+    return {"preguntar": pregunta}
+
+
+def _texto_familia(r: dict, presentar: bool) -> str:
+    """Saludo (si está presente) o confirmación (si solo lo anotó)."""
+    from . import familia
+    p = next((x for x in _personas() if x["id"] == r["pid"]), None)
+    if not p:
+        return ""
+    if presentar and not r.get("solo_anotar"):
+        if r["nuevo"] or p["saludos"] == 0:
+            texto = familia.presentacion(p["id"], r.get("ancla"), r.get("palabra") or "")
+            pdb.ejecutar("UPDATE personas SET saludos = saludos + 1, ultima_vez = ? WHERE id = ?",
+                         (pdb.ahora().isoformat(timespec="seconds"), p["id"]))
+            _agregar_invitado(p["nombre"])
+            _programar_generacion(p["id"])
+            return texto
+        return saludar(p)
+    t = familia.parentesco_con_erick(p["id"])
+    mas = familia.describir(p["id"]).split("; ")[1:]
+    return (f"Anotado, señor: {p['nombre']}" + (f" es su {t}" if t else "") +
+            (f" ({', '.join(mas[:3])})" if mas else "") + ".")
 
 
 def _min(t: str) -> str:
@@ -445,6 +622,97 @@ async def manejar(texto: str, origen: str = "pc") -> dict | None:
     if es_fin(t):
         return {"respuesta": random.choice(["Con gusto, señor.", "Entendido, señor."]),
                 "accion": {"tipo": "fin_conversacion"}}
+
+    # ¿Ya se fueron? (después de «soy Erick» con visitas)
+    e = _estado()
+    if _vigente(e) and e["espera"] == "solos":
+        _guardar_estado({})
+        if re.fullmatch(r"(?:si|ya|claro|ya se fueron|si ya|estoy solo|ya estoy solo)(?: \w+)*", t):
+            pdb.guardar_ajuste("invitados_activos", None)
+            return {"respuesta": "Perfecto, señor. Seguimos en privado.", "accion": None}
+        if re.fullmatch(r"(?:no|todavia no|siguen|siguen aqui|aun no)(?: \w+)*", t):
+            return {"respuesta": "Entendido, señor. Sigo en modo invitado, pero ya sé que es usted quien me habla.",
+                    "accion": None}
+
+    # «¿Por parte de su papá o de su mamá?» → respuesta
+    if _vigente(e) and e["espera"] == "familia_ancla":
+        from . import familia
+        _guardar_estado({})
+        q = re.sub(r"^(?:es |de |por parte de |del |de la )+", "", t)
+        ancla = (_ancla("mi papa") if re.search(r"\b(?:papa|padre|carlos)\b", q) and e["tipo"] in ("padre", "hermano")
+                 else _ancla("mi mama") if re.search(r"\b(?:mama|madre|patricia)\b", q) and e["tipo"] in ("padre", "hermano")
+                 else _ancla(q))
+        if ancla is None:
+            return {"respuesta": "No reconocí a esa persona, señor. Dígame, por ejemplo: «es la mamá de Carlos».",
+                    "accion": None}
+        problema = familia.conflicto(-1, e["tipo"], ancla, e["genero"])
+        if problema:
+            return {"respuesta": f"Señor, no lo anoto: {_ancla_nombre(ancla)} {problema}.", "accion": None}
+        pid = familia.crear_persona(e["nombre"], e["genero"])["id"]
+        familia.unir(pid, e["tipo"], ancla)
+        familia.ajustar_trato(pid)
+        presente = bool(modo_invitado())
+        return {"respuesta": _texto_familia({"pid": pid, "nuevo": True, "ancla": ancla,
+                                             "palabra": ""}, presentar=presente), "accion": None}
+
+    # Preguntas sobre la familia
+    from . import familia
+    m = re.fullmatch(r"(?:quienes son|cuales son|dime) (?:mis|los) (?P<t>abuel[oa]s|bisabuel[oa]s|ti[oa]s|prim[oa]s|"
+                     r"sobrin[oa]s|herman[oa]s|cunad[oa]s|suegr[oa]s)(?: (?:por parte de|de parte de|del lado de) "
+                     r"(?:mi )?(?P<l>papa|mama))?", t)
+    if m:
+        tipo = m.group("t")[:-1]
+        tipo = tipo[:-1] if tipo.endswith(("o", "a")) and tipo[:-1] in ("abuel", "bisabuel", "ti", "prim", "sobrin",
+                                                                         "herman", "cunad", "suegr") else tipo
+        lado_p = {"papa": "paterno", "mama": "materno"}.get(m.group("l") or "")
+        lista = familia.listar(tipo, lado_p)
+        return {"respuesta": ("Su familia:\n" + lista) if lista else "Todavía no tengo a nadie así en el árbol, señor.",
+                "accion": None}
+    m = re.fullmatch(r"(?:que|cual) familia tengo(?: (?:por parte de|de parte de|del lado de) (?:mi )?(?P<l>papa|mama))?|"
+                     r"(?:como (?:es|va) )?mi arbol genealogico|(?:como es|cual es) mi familia", t)
+    if m:
+        lado_p = {"papa": "paterno", "mama": "materno"}.get(m.group("l") or "")
+        lista = familia.listar("todo", lado_p)
+        return {"respuesta": ("Esto tengo en el árbol:\n" + lista) if lista else "Todavía no tengo familia registrada.",
+                "accion": None}
+    m = re.fullmatch(r"(?:quien es|quien era|que es) (?:el |la |mi )?(?P<q>[a-z ]{2,40})(?: para mi)?", t)
+    if m and (p := buscar(m.group("q"))) and familia.parentesco_con_erick(p["id"]):
+        return {"respuesta": f"{p['nombre']}: {familia.describir(p['id'])}.", "accion": None}
+
+    # Frases sueltas: «Rosa es la mamá de Patricia» · «la mamá de mi mamá se llama Rosa» · «Jorge es el hermano de mi mamá»
+    presentando = re.match(r"(?:si |claro )?(?:te presento|le presento|saluda|saludale|estoy con|estamos con|vino|llego|"
+                           r"esta aqui|tenemos a)", t)
+    if not presentando and re.search(rf"\b(?:es (?:el|la|su)|se llama)\b", t) and \
+            re.search(rf"\b(?:{familia.PAL_REL}) (?:de|del)\b", t):
+        r = _familia_frase(texto)
+        if r:
+            if r.get("preguntar") or r.get("error"):
+                return {"respuesta": r.get("preguntar") or r["error"], "accion": None}
+            return {"respuesta": _texto_familia(r, presentar=False), "accion": None}
+
+    # «Soy …» (por Telegram no aplica: ahí siempre es el señor)
+    m = None if origen == "telegram" else re.fullmatch(r"(?:hola )?(?:soy|habla|te habla|le habla|ahora habla|ahora soy) (?:yo )?(?:,? )?(?P<q>[a-z ]{2,30})", t)
+    if m:
+        quien_habla = m.group("q").strip()
+        if re.fullmatch(r"(?:erick|eric|el senor erick|tu jefe|tu creador|yo)", quien_habla):
+            inv = pdb.ajuste("invitados_activos") or {}
+            if inv.get("nombres"):
+                pdb.guardar_ajuste("invitados_activos", {**inv, "hablante": "Erick"})
+                _guardar_estado({"espera": "solos", "hasta": (pdb.ahora() + timedelta(minutes=2)).isoformat()})
+                return {"respuesta": "Hola, señor Erick. ¿Ya se fueron las visitas? Si es así, quito el modo invitado.",
+                        "accion": {"tipo": "botones", "botones": [[{"texto": "✅ Sí, estamos solos", "data": "chat:sí"},
+                                                                   {"texto": "👥 Siguen aquí", "data": "chat:no"}]]}}
+            return {"respuesta": "Lo sé, señor. A sus órdenes.", "accion": None}
+        p = buscar(quien_habla)
+        if p:
+            inv = pdb.ajuste("invitados_activos") or {"nombres": []}
+            nombres = inv.get("nombres") or []
+            if p["nombre"] not in nombres:                 # llegó alguien más: queda como invitado
+                return _recibir_invitados(texto)
+            pdb.guardar_ajuste("invitados_activos", {**inv, "hablante": p["nombre"],
+                                                     "ultimo": pdb.ahora().isoformat()})
+            return {"respuesta": f"Entendido, {p['trato'].lower()} {p['nombre']}. ¿En qué le puedo ayudar?",
+                    "accion": None}
 
     # Con invitados, el señor pide algo suyo → se lo mando en privado a Telegram
     if modo_invitado() and origen != "telegram" and re.search(
@@ -513,6 +781,14 @@ async def manejar(texto: str, origen: str = "pc") -> dict | None:
         quien, dato = natural.group(1), natural.group(2)
     elif m:
         quien, dato = m.group(1), m.group(2)
+    elif (a := re.match(r"^(?:actualiza|agrega|anota|guarda|registra|anade|añade)(?: en)?(?: (?:la|tu|mi) )?"
+                        r"(?:base de datos|datos|informacion|información|ficha)?\s*(?:de|sobre|a|con)\s+(?P<q>.+?)"
+                        r"\s*(?:[:,]|\bque\b|\bcon\b)\s*(?P<d>.+)$", original, re.I)) and buscar(a.group("q")):
+        quien, dato = a.group("q"), a.group("d")      # «actualiza la base de datos de Juan: ya terminó el colegio»
+    elif (a := re.match(r"^(?:actualiza|agrega|anota|guarda|registra)(?: en)? (?:la |tu )?(?:base de datos|ficha|"
+                        r"informacion|información) con (?P<d>.+?) (?:sobre|de|para) (?P<q>[^,]+)$", original, re.I)) \
+            and buscar(a.group("q")):
+        quien, dato = a.group("q"), a.group("d")      # «actualiza la base de datos con que le gusta el café sobre mi papá»
     else:
         # «recuerda que mi mamá…», «recuerda que Patricia…», «recuerda que María José…» (prueba 3, 2 y 1 palabras)
         r = re.match(r"^recuerda que\s+(?:a\s+)?(.+)$", original, re.I)
@@ -522,12 +798,25 @@ async def manejar(texto: str, origen: str = "pc") -> dict | None:
                 quien, dato = " ".join(palabras[:n]).strip(","), " ".join(palabras[n:])
                 break
     if quien and (p := buscar(re.sub(r"^a\s+", "", quien, flags=re.I))):
-        dato = dato.strip(" ,:").rstrip(".")
+        dato = re.sub(r"^(?:que|de que)\s+", "", dato.strip(" ,:"), flags=re.I).rstrip(".")
         agregar_dato(p, dato[:1].upper() + dato[1:])
         _programar_generacion(p["id"])
         return {"respuesta": f"Anotado, señor. Lo tendré en cuenta para saludar {'a la' if _es_mujer(p) else 'al'} "
                              f"{p['trato'].lower()} {p['nombre']}.",
                 "accion": None}
+
+    # «¿Qué sabes de mi mamá?» · «borra el último dato de Juan»
+    m = re.fullmatch(r"(?:que sabes|que datos tienes|que tienes) (?:de|sobre) (?P<q>.+)", t)
+    if m and (p := buscar(m.group("q"))) and not modo_invitado():
+        lista = "\n".join(f"• {d}" for d in p["datos"]) or "• (sin datos todavía)"
+        return {"respuesta": f"Esto tengo de {p['trato'].lower()} {p['nombre']}:\n{lista}", "accion": None}
+    m = re.fullmatch(r"(?:borra|quita|elimina) (?:el )?ultimo dato (?:de|sobre) (?P<q>.+)", t)
+    if m and (p := buscar(m.group("q"))):
+        if not p["datos"]:
+            return {"respuesta": f"No tengo datos de {p['nombre']}.", "accion": None}
+        quitado = p["datos"].pop()
+        pdb.ejecutar("UPDATE personas SET datos = ? WHERE id = ?", (json.dumps(p["datos"], ensure_ascii=False), p["id"]))
+        return {"respuesta": f"Listo, señor: borré «{quitado}».", "accion": None}
 
     # «Te presento a mi papá» · «saluda a Juan» · «está mi mamá aquí»
     m = re.match(r"^(?:te presento a|le presento a|saluda a|saludale a|saludala a|saluda al|saluda a la|"
@@ -552,7 +841,20 @@ def _parece_respuesta_invitados(original: str, t: str) -> bool:
 
 def _recibir_invitados(texto: str) -> dict:
     respuestas, desconocido = [], None
-    for nombre, rel in _partes_invitados(texto):
+    resto = []
+    trozos = re.split(r",?\s+y\s+(?=(?:mi|la|el|su|a)\s)", _sin_relleno(texto))
+    for trozo in trozos:
+        r = _familia_frase(trozo)
+        if not r:
+            resto.append(trozo)
+        elif r.get("preguntar"):
+            respuestas.append(r["preguntar"])
+        elif r.get("error"):
+            respuestas.append(r["error"])
+        else:
+            respuestas.append(_texto_familia(r, presentar=True))
+    partes = [x for t in resto for x in _partes_invitados(t)]
+    for nombre, rel in partes:
         p = buscar(nombre) or (buscar(rel) if rel else None)
         if p:
             respuestas.append(saludar(p))

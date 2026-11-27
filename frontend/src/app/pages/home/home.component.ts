@@ -298,7 +298,7 @@ export class HomeComponent implements OnInit, OnDestroy {
 
     this.sphereState.set('listening');
     try {
-      this.wakeWord.pause(); // libera el micrófono para el comando
+      await this.wakeWord.pause(); // libera el micrófono (espera a que el navegador lo suelte)
       const sesion = ++this.sesion;
       const text = await this.voice.listen();
       if (text.trim() && text !== SILENCIO) {
@@ -322,7 +322,8 @@ export class HomeComponent implements OnInit, OnDestroy {
     const sesion = ++this.sesion;
     const vigente = () => sesion === this.sesion;
     this.mode.set('voice');
-    this.wakeWord.pause();
+    await this.wakeWord.pause(); // si el otro reconocimiento arranca antes, Chrome lo ignora
+    if (!vigente()) return;
     try {
       let texto = comando;
       if (!texto) {
@@ -397,16 +398,26 @@ export class HomeComponent implements OnInit, OnDestroy {
     this.sphereState.set('thinking');
     this.scrollToBottom();
 
-    await this.jarvis.send(msg);
+    // Habla si la pregunta llegó por voz, o si el señor activó la lectura de lo escrito (🔊).
+    // La voz se prepara COMPLETA antes de mostrar el mensaje: texto y voz salen juntos, sin pausas.
+    const hablar = spoken || this.vozRespuestas();
+    let reproducir: (() => Promise<void>) | null = null;
+    await this.jarvis.send(
+      msg,
+      hablar
+        ? async (r) => {
+            if (r.content)
+              reproducir = await this.voice.preparar(r.voz || r.content);
+          }
+        : undefined,
+    );
     this.scrollToBottom();
     this.modes.refresh(); // por si el mensaje inició o terminó un modo
-
-    const reply = this.lastReply();
     this.cargarContexto(); // el mensaje pudo cambiar el horario o el modo
-    // Habla si la pregunta llegó por voz, o si el señor activó la lectura de lo escrito (🔊)
-    if (reply && (spoken || this.vozRespuestas())) {
+
+    if (reproducir) {
       this.sphereState.set('speaking');
-      await this.voice.speak(this.lastVoice() || reply); // con [pausa breve] si la trae
+      await (reproducir as () => Promise<void>)();
     }
     this.sphereState.set('idle');
   }
