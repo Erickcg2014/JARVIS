@@ -164,6 +164,29 @@ def calendario_jarvis() -> str:
 COLOR = {"ejercicio": "10", "estudio": "9", "fe": "5", "hogar": "6", "salud": "2", "familia": "4",
          "crecimiento": "3", "sistema": "8", "finanzas": "11"}      # verde, azul, amarillo, naranja, salvia, rosa, morado, gris
 
+# Por actividad (gana sobre COLOR). El señor lo cambia con «pon el trabajo en color …» → data/colores_calendario.json
+COLOR_ACTIVIDAD = {"trabajo": "5", "misa_jueves": "3", "misa_domingo": "3"}   # trabajo: Plátano (amarillo) · misa: Uva (morado)
+NOMBRES_COLOR = {"1": "Lavanda", "2": "Salvia", "3": "Uva", "4": "Flamenco", "5": "Plátano", "6": "Mandarina",
+                 "7": "Pavo real", "8": "Grafito", "9": "Arándano", "10": "Albahaca", "11": "Tomate"}
+ARCHIVO_COLORES = Path(__file__).resolve().parents[1] / "data" / "colores_calendario.json"
+
+
+def colores_actividad() -> dict:
+    try:
+        return {**COLOR_ACTIVIDAD, **json.loads(ARCHIVO_COLORES.read_text(encoding="utf-8"))}
+    except Exception:
+        return dict(COLOR_ACTIVIDAD)
+
+
+def guardar_color_actividad(clave: str, color_id: str):
+    actual = {}
+    try:
+        actual = json.loads(ARCHIVO_COLORES.read_text(encoding="utf-8"))
+    except Exception:
+        pass
+    actual[clave] = color_id
+    ARCHIVO_COLORES.write_text(json.dumps(actual, ensure_ascii=False, indent=2), encoding="utf-8")
+
 
 def _cuerpo(bd: dict) -> dict:
     ini = datetime.combine(date.fromisoformat(bd["fecha"]), datetime.strptime(bd["hora"], "%H:%M").time(), tzinfo=pdb.TZ)
@@ -180,7 +203,10 @@ def _cuerpo(bd: dict) -> dict:
         "extendedProperties": {"private": {"jarvis_bd": str(bd["id"])}},
         "transparency": "transparent",          # no te marca como «ocupado» para otros
     }
-    if bd.get("color") in COLOR:
+    por_actividad = colores_actividad()
+    if bd.get("clave") in por_actividad:
+        cuerpo["colorId"] = por_actividad[bd["clave"]]
+    elif bd.get("color") in COLOR:
         cuerpo["colorId"] = COLOR[bd["color"]]
     return cuerpo
 

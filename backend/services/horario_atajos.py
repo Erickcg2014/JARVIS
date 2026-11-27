@@ -303,6 +303,47 @@ def en_reunion(que: str = "") -> dict:
     return {"respuesta": (txt + " Al salir, dígame «terminé la reunión».").replace("m..", "m."), "accion": None}
 
 
+# ── Colores en Google Calendar ────────────────────────────────
+
+COLORES_ES = {
+    "lavanda": "1", "lila": "1", "morado claro": "1",
+    "salvia": "2", "verde claro": "2",
+    "uva": "3", "morado": "3", "violeta": "3",
+    "flamenco": "4", "rosado": "4", "rosa": "4",
+    "platano": "5", "amarillo": "5",
+    "mandarina": "6", "naranja": "6",
+    "pavo real": "7", "turquesa": "7", "azul claro": "7", "cian": "7", "celeste": "7",
+    "grafito": "8", "gris": "8",
+    "arandano": "9", "azul": "9", "azul oscuro": "9",
+    "albahaca": "10", "verde": "10", "verde oscuro": "10",
+    "tomate": "11", "rojo": "11",
+}
+
+
+def _color_id(texto: str) -> str | None:
+    return COLORES_ES.get(texto.strip())
+
+
+async def cambiar_color(actividad: str, color_id: str) -> dict:
+    """«Pon el trabajo en color azul»: cambia el color de esa actividad y repinta lo que ya está en el calendario."""
+    from . import gcal
+    t = norm(actividad)
+    clave = ed.clave_de(actividad) or ("reunion" if "reunion" in t else None)
+    if not clave:
+        acts = pl.plantilla()["actividades"]
+        a = next((a for a in acts if t in norm(a["titulo"]) or norm(a["titulo"]) in t), None)
+        clave = a["clave"] if a else None
+    if not clave:
+        return {"respuesta": f"No encontré «{actividad}» en su horario, señor.", "accion": None}
+    gcal.guardar_color_actividad(clave, color_id)
+    ids = [f["id"] for f in pdb.filas("SELECT id FROM bloques_dia WHERE fecha >= ? AND clave = ? AND "
+                                      "COALESCE(evento_id, '') != ''", (pdb.hoy().isoformat(), clave))]
+    if ids:
+        await pl.sincronizar_eventos(ids)
+    return {"respuesta": f"🎨 Listo, señor: «{actividad.strip()}» queda en {gcal.NOMBRES_COLOR[color_id]} en Google "
+                         f"Calendar ({len(ids)} eventos repintados).", "accion": None}
+
+
 # ── Atajos ────────────────────────────────────────────────────
 
 def _minutos(t: str) -> int | None:
@@ -353,6 +394,16 @@ async def manejar(texto: str, origen: str = "pc") -> dict | None:
                  r"(?P<q>.{3,60})$", primera)
     if m and not re.search(r"\bgrabacion\b", t):
         return await terminar(m.group("q"))
+
+    m = re.fullmatch(r"(?:pon|ponle|cambia|cambiale)(?: el color de| el color a| color a)? (?:el |la |los |las |mis )?"
+                     r"(?P<act>.+?) (?:en|a|de) (?:color )?(?P<col>" + "|".join(sorted(COLORES_ES, key=len, reverse=True)) +
+                     r")(?: en el calendario)?", t)
+    if m and (cid := _color_id(m.group("col"))):
+        return simulado("Cambiaría el color") if prueba else await cambiar_color(m.group("act"), cid)
+    if re.fullmatch(r"(?:que|cuales) colores (?:hay|tiene|puedo usar)(?: en el calendario)?", t):
+        from . import gcal
+        return {"respuesta": "🎨 Colores de Google Calendar: " + ", ".join(gcal.NOMBRES_COLOR.values()) +
+                ".\nDígame, por ejemplo, «pon el trabajo en color azul».", "accion": None}
 
     if re.fullmatch(r"(?:(?:como )?(?:esta|va) (?:el )?(?:google )?calendar(?:io)?|estado del (?:google )?calendar(?:io)?|"
                     r"revisa (?:el )?(?:google )?calendar(?:io)?)", t):
