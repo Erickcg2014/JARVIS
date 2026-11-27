@@ -11,6 +11,7 @@ Además: check-ins proactivos (15:00 y 19:30), plan del día y revisión del dom
 con estrategias según lo que pasó (motivos, retrasos, posposiciones).
 """
 import asyncio
+import re
 from collections import Counter
 from datetime import date, datetime, time as dtime, timedelta
 
@@ -191,6 +192,30 @@ BLOQUEABLES = {"ingles", "datacamp", "versatil", "trabajo"}
 INTERRUMPEN_TIPOS = {"comida", "ancla", "reunion", "rutina"}
 INTERRUMPEN_CLAVES = {"almuerzo", "gimnasio", "cicla_trote"}
 BLOQUEO_AUTOMATICO_MIN = 25
+# Ajedrez: YouTube se permite solo con videos de ajedrez (por el título de la ventana)
+AJEDREZ = (r"ajedrez|chess|lichess|apertura|gambito|siciliana|defensa|enroque|jaque|final de (?:torre|peones|alfil)|"
+           r"tactica|táctica|carlsen|magnus|kasparov|fischer|hikaru|gotham|levy|naroditsky|grandmaster|\bgm\b|"
+           r"opening|endgame|middlegame|puzzle|stockfish")
+
+
+def es_ajedrez(b: dict | None) -> bool:
+    from .music_service import norm
+    # «Espacio libre: estudio (DataCamp o ajedrez)» es un hueco, no una sesión de ajedrez
+    return bool(b) and b.get("tipo") != "hueco" and "ajedrez" in norm(b.get("titulo") or "")
+
+
+def modo_para(b: dict) -> str | None:
+    """Qué modo de enfoque usa un bloque: ajedrez (YouTube libre), trabajo o el del bloque."""
+    if es_ajedrez(b):
+        return "ajedrez"
+    if b.get("clave") == "trabajo":
+        return "trabajo"
+    return b.get("modo")
+
+
+def _palabras_ajedrez() -> str:
+    extra = pdb.ajuste("ajedrez_palabras") or []
+    return AJEDREZ + ("|" + "|".join(re.escape(x) for x in extra) if extra else "")
 DISTRACCIONES = (r"youtube|netflix|facebook|instagram|tiktok|twitch|reddit|twitter|\bx\.com|steam|valorant|"
                  r"league of legends|epic games|9gag|disney\+|prime video|kick\.com|roblox|minecraft")
 _distraccion = {"bloque": None, "minutos": 0, "avisos": 0}
@@ -288,11 +313,16 @@ async def revisar():
             continue
 
         # ¿Ya está en un modo compatible? Entonces cuenta como iniciado
-        modo_b = b["modo"] or ("trabajo" if clave == "trabajo" else None)
+        modo_b = modo_para(b)
         if modo_activo.get("activo") and modo_b and modo_activo.get("id") == modo_b:
             _actualizar(b["id"], estado="iniciado", inicio_real=_hhmm(ahora))
             continue
 
+        if es_ajedrez(b) and b["avisos"] == 0 and ahora >= inicio and modo_activo.get("id") != "ajedrez":
+            restante = max(15, int((fin - ahora).total_seconds() // 60))
+            await _iniciar(b, restante, "horario")     # YouTube habilitado para ajedrez, en silencio
+            modo_activo = modes_service.estado()
+            continue
         if b["avisos"] == 0 and ahora >= fin - timedelta(minutes=5):
             continue                                  # ya casi termina: preguntar «¿arrancamos?» no sirve
         if b["avisos"] == 0:
@@ -350,7 +380,7 @@ async def _bloquear(b: dict, ahora: datetime) -> str:
     from . import modes_service
     fin = _dt(ahora.date(), b["hora"]) + timedelta(minutes=b["duracion"])
     minutos = max(10, int((fin - ahora).total_seconds() // 60))
-    modo = "trabajo" if b.get("clave") == "trabajo" else (b.get("modo") or "estudio")
+    modo = modo_para(b) or "estudio"
     r = await modes_service.iniciar(modo, "procrastinacion", minutos, objetivo_id=b.get("objetivo_id"),
                                     bloque_dia_id=b["id"])
     _actualizar(b["id"], estado="iniciado", inicio_real=_hhmm(ahora))
@@ -361,6 +391,8 @@ async def _vigilar_distracciones(ahora: datetime):
     """Durante un bloque de estudio o trabajo, mira la ventana activa del PC (vía agente).
     3 minutos en YouTube, redes o juegos → aviso. La segunda vez en el mismo bloque → bloqueo."""
     import re as _re
+    from . import modes_service
+    modo = modes_service.estado()
     actual = None
     for b in bloques_de(ahora.date()):
         if b.get("clave") not in ("ingles", "datacamp", "versatil", "trabajo") or b["estado"] in ("hecho", "omitido",
@@ -370,6 +402,9 @@ async def _vigilar_distracciones(ahora: datetime):
         if ini <= ahora < ini + timedelta(minutes=b["duracion"]):
             actual = b
             break
+    en_ajedrez = modo.get("id") == "ajedrez" or es_ajedrez(actual)
+    if not actual and modo.get("id") == "ajedrez":          # «estudiaré ajedrez» fuera del horario
+        actual = {"id": -1, "titulo": "Ajedrez", "clave": "versatil"}
     if not actual:
         _distraccion.update(bloque=None, minutos=0, avisos=0)
         return
@@ -380,7 +415,10 @@ async def _vigilar_distracciones(ahora: datetime):
         titulo = await asyncio.to_thread(pc_control.ventana_activa) or ""
     except Exception:
         return
-    if not _re.search(DISTRACCIONES, titulo, _re.I):
+    distraido = bool(_re.search(DISTRACCIONES, titulo, _re.I))
+    if en_ajedrez and distraido and _re.search(r"youtube", titulo, _re.I) and _re.search(_palabras_ajedrez(), titulo, _re.I):
+        distraido = False                                   # video de ajedrez: permitido
+    if not distraido:
         _distraccion["minutos"] = 0
         return
     _distraccion["minutos"] += 1
@@ -388,13 +426,24 @@ async def _vigilar_distracciones(ahora: datetime):
         return
     _distraccion["minutos"] = 0
     _distraccion["avisos"] += 1
+    if en_ajedrez and _distraccion["avisos"] >= 2 and _re.search(r"youtube", titulo, _re.I):
+        # Segunda vez con un video que no es de ajedrez: se acaba el permiso de YouTube (modo estudio)
+        if modo.get("id") == "ajedrez":
+            restante = max(10, int(modo.get("restante_total_seg", 600) // 60))
+            await modes_service.iniciar("estudio", "procrastinacion", restante,
+                                        bloque_dia_id=actual["id"] if actual["id"] > 0 else None)
+        await _avisar(f"🔒 Segunda vez fuera del ajedrez en YouTube («{titulo[:40]}»). Bloqueé YouTube lo que queda "
+                      "de la sesión; Lichess sigue abierto.", [], tipo="procrastinacion")
+        return
     if _distraccion["avisos"] == 1:
-        await _avisar(f"👀 Señor, lleva 3 minutos en «{titulo[:50]}» y ahora toca {actual['titulo'].lower()}. "
-                      "Volvamos; si se repite, bloqueo las distracciones.",
-                      [[_b("🔒 Bloquear ya", actual["id"], "bloquear"), _b("👍 Ya vuelvo", actual["id"], "nada")]],
-                      tipo="procrastinacion")
+        botones = ([[_b("🔒 Bloquear ya", actual["id"], "bloquear"), _b("👍 Ya vuelvo", actual["id"], "nada")]]
+                   if actual["id"] > 0 else [])
+        aviso = (f"👀 Señor, «{titulo[:50]}» no parece de ajedrez. Volvamos al ajedrez; si se repite, bloqueo YouTube."
+                 if en_ajedrez else
+                 f"👀 Señor, lleva 3 minutos en «{titulo[:50]}» y ahora toca {actual['titulo'].lower()}. "
+                 "Volvamos; si se repite, bloqueo las distracciones.")
+        await _avisar(aviso, botones, tipo="procrastinacion")
     else:
-        from . import modes_service
         if not modes_service.estado().get("activo"):
             r = await _bloquear(actual, ahora)
             await _avisar(f"🔒 Segunda distracción en {actual['titulo'].lower()}. {r}", [], tipo="procrastinacion")
@@ -494,8 +543,9 @@ async def _iniciar(b: dict, minutos: int, origen: str, objetivo_id: int | None =
     from . import modes_service
     objetivo_id = objetivo_id if objetivo_id is not None else b["objetivo_id"]
     _actualizar(b["id"], estado="iniciado", inicio_real=_hhmm(pdb.ahora()))
-    if b["modo"]:
-        r = await modes_service.iniciar(b["modo"], origen, minutos, objetivo_id=objetivo_id, bloque_dia_id=b["id"])
+    modo = modo_para(b)
+    if modo:
+        r = await modes_service.iniciar(modo, origen, minutos, objetivo_id=objetivo_id, bloque_dia_id=b["id"])
         return r
     return {"respuesta": f"▶️ {b['titulo']} en marcha. Avísame cuando termines («terminé {b['titulo'].lower()}»).",
             "accion": None}

@@ -181,11 +181,11 @@ export class VoiceService {
   }
 
   /**
-   * Descarga TODA la voz de un texto (los trozos en paralelo) y devuelve una función que la reproduce
-   * seguida, sin pausas. Así el mensaje y la voz salen juntos. Si tarda más de `limiteMs`, devuelve igual
-   * (lo que falte se descarga mientras suena).
+   * Pide TODOS los trozos de la voz a la vez y espera solo el PRIMERO (el más corto): así el mensaje y la
+   * voz salen juntos y rápido. Los demás terminan de llegar mientras suena el primero, sin pausas.
+   * Si el primero tarda más de `limiteMs`, devuelve igual (habla cuando llegue).
    */
-  async preparar(text: string, limiteMs = 15000): Promise<() => Promise<void>> {
+  async preparar(text: string, limiteMs = 6000): Promise<() => Promise<void>> {
     const turno = this.turno;
     const trozos = await this.plan(text);
     if (!trozos.length) return async () => {};
@@ -200,7 +200,7 @@ export class VoiceService {
     }
     const descargas = trozos.map((t) => this.descargar(t));
     await Promise.race([
-      Promise.all(descargas),
+      descargas[0],
       new Promise((r) => setTimeout(r, limiteMs)),
     ]);
     return () =>

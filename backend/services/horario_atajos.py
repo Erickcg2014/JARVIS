@@ -181,6 +181,10 @@ async def comenzar(que: str, minutos: int | None = None, crear: bool = True) -> 
                  "CASE WHEN COALESCE(verificado, '') = '' THEN 'si' ELSE verificado END WHERE id = ?",
                  (ahora.strftime("%H:%M"), ahora.strftime("%H:%M"), b["id"]))
     fin = pl.h12((ahora + timedelta(minutes=dur)).strftime("%H:%M"))
+    if horario_service.es_ajedrez(b):                     # ajedrez: YouTube libre solo para ajedrez
+        r = await horario_service._iniciar(b, dur, "voz")
+        return {"respuesta": f"♟️ {b['titulo']} hasta las {fin}. YouTube habilitado para sus videos de ajedrez "
+                             "(lo demás sigue bloqueado). Lichess también está libre.", "accion": None}
     if b.get("modo") == "estudio":                       # estudio: modo enfoque (bloquea distracciones)
         r = await horario_service._iniciar(b, dur, "voz")
         return {"respuesta": f"▶️ {b['titulo']} hasta las {fin}. Activé el modo enfoque. " + r.get("respuesta", ""),
@@ -188,6 +192,29 @@ async def comenzar(que: str, minutos: int | None = None, crear: bool = True) -> 
     asyncio.get_running_loop().create_task(_avisar_al_terminar(b["id"], dur))
     return {"respuesta": f"▶️ {b['titulo']} en marcha hasta las {fin} ({pl.duracion_txt(dur)}). Le aviso 5 minutos "
                          "antes de terminar.", "accion": None}
+
+
+# ── Ajedrez ───────────────────────────────────────────────────
+
+async def ajedrez(n: str | None = None, unidad: str | None = None) -> dict:
+    """Si en el horario de hoy hay ajedrez (ahora o pronto), arranca ese bloque; si no, 1 hora de modo ajedrez."""
+    from . import horario_service, modes_service
+    minutos = 60
+    if n:
+        valor = 1 if n == "una" else 0.5 if n == "media" else int(n)
+        minutos = int(valor * 60) if unidad and unidad.startswith("hora") else int(valor)
+    hoy, ahora = pdb.hoy(), pdb.ahora()
+    ahora_m = ahora.hour * 60 + ahora.minute
+    b = next((f for f in pdb.filas("SELECT * FROM bloques_dia WHERE fecha = ? AND estado IN ('pendiente', "
+                                   "'reprogramado', 'pospuesto') ORDER BY hora", (hoy.isoformat(),))
+              if horario_service.es_ajedrez(f) and pl._m(f["hora"]) - 60 <= ahora_m < pl._m(f["hora"]) + f["duracion"]),
+             None)
+    if b:
+        return await comenzar("ajedrez", None if not n else minutos, crear=False)
+    r = await modes_service.iniciar("ajedrez", "voz", minutos)
+    fin = pl.h12((ahora + timedelta(minutes=minutos)).strftime("%H:%M"))
+    return {"respuesta": f"♟️ Listo, señor: YouTube habilitado para ajedrez hasta las {fin} ({pl.duracion_txt(minutos)}). "
+                         "Si se va a otro video, le aviso; a la segunda, lo bloqueo.", "accion": r.get("accion")}
 
 
 # ── Terminar una actividad · reuniones · lo que sigue ─────────
@@ -365,6 +392,21 @@ async def manejar(texto: str, origen: str = "pc") -> dict | None:
 
     def simulado(que: str) -> dict:
         return {"respuesta": f"🧪 {que} (modo prueba: no cambié nada).", "accion": None}
+
+    # «Estudiaré ajedrez» · «voy a estudiar ajedrez 40 minutos» · «modo ajedrez»
+    m = re.fullmatch(r"(?:jarvis )?(?:estudiare|voy a estudiar|voy a practicar|practicare|vamos con|modo|empiezo|"
+                     r"comenzare con|comienzo con|inicio|iniciare)(?: con)? (?:el )?ajedrez"
+                     r"(?: (?:por |durante )?(?P<n>\d+|una|media) (?P<u>hora|horas|minutos|min))?", t)
+    if m:
+        return simulado("Activaría el modo ajedrez") if prueba else await ajedrez(m.group("n"), m.group("u"))
+    m = re.fullmatch(r"(?:permite|agrega|habilita) (?:la palabra |el canal )?(?P<p>[a-z0-9 ]{3,30}) (?:para|en) (?:el )?ajedrez", t)
+    if m:
+        lista = pdb.ajuste("ajedrez_palabras") or []
+        if m.group("p") not in lista:
+            lista.append(m.group("p"))
+            pdb.guardar_ajuste("ajedrez_palabras", lista)
+        return {"respuesta": f"♟️ Listo: los videos con «{m.group('p')}» en el título cuentan como ajedrez.",
+                "accion": None}
 
     # Respuesta a «¿Reprogramo el día desde ahora?» (hasta 60 min después de preguntarla)
     pregunta = pdb.ajuste("pregunta_reprogramar")

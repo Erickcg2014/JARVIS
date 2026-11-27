@@ -118,6 +118,10 @@ async def send_message(req: ChatRequest, request: Request):
             respuesta = await ai_service.conversar(req.mensaje, req.historial, req.origen,
                                                    req.usar_memoria, invitados=bool(invitados))
         respuesta = _separar_voz(respuesta)
+        # La voz arranca ya en el servidor (los 2 primeros trozos), mientras la respuesta viaja al navegador.
+        # Telegram no habla: ahí no se gasta voz.
+        if not prueba and req.origen != "telegram":
+            voz_service.adelantar(respuesta.get("voz") or respuesta.get("respuesta") or "")
         info = metricas.terminar()
         return {**respuesta, "_metricas": info} if prueba else respuesta
     except HTTPException as e:

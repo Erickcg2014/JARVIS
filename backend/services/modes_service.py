@@ -52,8 +52,21 @@ async def _avisar(mensaje: str, tipo: str = "modo"):
 #  Configuración y persistencia
 # ════════════════════════════════════════════════════════════
 
+# Modos que trae el código aunque no estén en data/modos.json (ese archivo es del señor y no se toca)
+MODOS_FABRICA = [{
+    "id": "ajedrez", "nombre": "Ajedrez", "icono": "♟️", "duracion": 60,
+    "frases": ["modo ajedrez"],
+    "bloqueo": ["redes", "mensajeria", "juegos"],      # YouTube queda libre para los videos de ajedrez
+    "no_molestar": True,
+    "mensaje_inicio": "Modo ajedrez: YouTube habilitado para sus videos de ajedrez; lo demás bloqueado.",
+    "mensaje_fin": "Terminó su sesión de ajedrez. ¡Bien hecho, señor!",
+}]
+
+
 def modos() -> list[dict]:
-    return json.loads(MODOS.read_text(encoding="utf-8"))["modos"]
+    propios = json.loads(MODOS.read_text(encoding="utf-8"))["modos"]
+    ids = {m["id"] for m in propios}
+    return propios + [m for m in MODOS_FABRICA if m["id"] not in ids]
 
 
 def buscar_modo(id_modo: str) -> dict | None:

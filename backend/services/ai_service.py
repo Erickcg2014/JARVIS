@@ -91,6 +91,18 @@ accion=programar y presenta las opciones que devuelve.
 editar_horario con accion=plantilla (cambia la plantilla semanal). Si además ya lo hizo hoy, márcalo como cumplido. \
 Nunca digas que no puedes editar la plantilla o los bloques fijos.
 
+Búsqueda web (cada búsqueda tarda varios segundos):
+- Úsala SOLO si la respuesta depende de algo actual o que no sabes con seguridad: noticias, resultados, el clima, \
+precios de hoy, horarios, quién ocupa un cargo, un producto o lugar concreto que no conoces.
+- NO la uses para estimaciones, cálculos, consejos, explicaciones, recetas ni conversación: responde con lo que sabes.
+
+Quién pregunta:
+- Si el mensaje termina en «pregunta X», «dice X», «quiere saber X» o «de parte de X» (ej. «…cuánto cobro, pregunta \
+Patricia»), es X quien hace la pregunta a través del señor. Responde la pregunta para X (puedes nombrarla); no \
+ofrezcas comunicarte con X ni le pidas al señor que le escriba.
+- Si piden un precio, un costo o una estimación, da una cifra concreta (rango y valor recomendado, en la moneda que \
+pidan) con el cálculo, aunque sea aproximada; luego, si hace falta, una pregunta corta para afinar.
+
 Agente programador:
 - Si el señor pide algo que NO puedes hacer con tus herramientas, o algo de Jarvis falla, no te quedes en «no puedo»: \
 dile en una frase qué falta y pregunta «¿Quiere que se lo encargue al agente programador?». Si dice que sí, usa \
@@ -345,7 +357,20 @@ async def _claude(mensaje: str, previos: list[dict], ctx: dict, invitados: bool 
         mensajes.append({"role": "user", "content": resultados})
 
     texto = "".join(b.text for b in resp.content if b.type == "text").strip()
-    return re.sub(r"\s{3,}", "\n\n", texto) or "Listo."
+    if not texto or resp.stop_reason == "max_tokens":
+        # Se quedó sin texto (pasos agotados, búsqueda web a medias o tope de tokens): se le pide responder ya,
+        # sin herramientas y con más espacio. Antes salía un «Listo.» vacío.
+        print(f"❌ IA sin respuesta completa (stop_reason={resp.stop_reason}); reintento sin herramientas")
+        try:
+            final = await _claude_llamar(
+                max_tokens=max(1500, CLAUDE_MAX_TOKENS * 2), system=system,
+                messages=_alternar([*previos, {"role": "user", "content": mensaje + "\n\n(Responde ya, completo y "
+                                   "directo, con tu mejor estimación y los cálculos; sin usar herramientas.)"}]))
+            _costo(final.usage, tokens)
+            texto = "".join(b.text for b in final.content if b.type == "text").strip() or texto
+        except Exception as e:
+            print(f"❌ Reintento de la IA falló: {e!r}")
+    return re.sub(r"\s{3,}", "\n\n", texto) or "Señor, no alcancé a armar la respuesta. ¿Me lo repite, por favor?"
 
 
 # ── Ollama (sin herramientas) ───────────────────────────────

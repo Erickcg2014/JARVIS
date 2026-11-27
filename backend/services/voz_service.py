@@ -33,7 +33,15 @@ MAX_CARACTERES = 1500
 
 # Frases que conviene tener listas desde que arranca (respuesta instantánea)
 # (la app las pide tal cual, con las mismas etiquetas)
-FRASES_FIJAS = ["Sí, señor.", "¿En qué le puedo ayudar, señor?"]
+# Se generan una vez al arrancar y quedan en disco: suenan al instante
+FRASES_FIJAS = [
+    "Sí, señor.", "¿En qué le puedo ayudar, señor?", "Con gusto, señor.", "Entendido, señor.", "Listo, señor.",
+    "Claro, señor.", "Enseguida, señor.", "Perfecto, señor.", "Así será, señor.", "De nada, señor.",
+    "Buenos días, señor.", "Buenas tardes, señor.", "Buenas noches, señor.",
+    "Listo, señor. Registrado correctamente.", "Entendido, señor. El horario queda como está.",
+    "Perfecto, señor. Seguimos en privado.", "Con gusto, señor. Como hay visitas, se lo envié a su Telegram.",
+    "Su PC está apagado o desconectado, señor.", "Señor, no alcancé a armar la respuesta. ¿Me lo repite, por favor?",
+]
 
 _bloqueos: dict[str, asyncio.Lock] = {}
 _ultimo_error = ""
@@ -201,6 +209,16 @@ async def sintetizar(texto: str) -> bytes | None:
             _bloqueos.pop(ruta.name, None)
 
 
+def adelantar(texto: str, cuantos: int = 2):
+    """Encarga YA a Fish los primeros trozos de una respuesta (mientras el navegador la recibe).
+    Cuando el navegador pida /voz/tts de ese trozo, lo espera con el mismo candado o ya está en disco."""
+    if not texto or not activa():
+        return
+    for trozo in partir(texto)[:cuantos]:
+        if not _archivo(limpiar_para_voz(trozo)[:MAX_CARACTERES]).exists():
+            asyncio.get_running_loop().create_task(sintetizar(trozo))
+
+
 def en_cache(trozos: list[str]) -> bool:
     return bool(trozos) and all(_archivo(t).exists() for t in trozos)
 
@@ -249,7 +267,7 @@ async def precalentar():
     print("🎙️ Voz de Jarvis lista (Fish Audio)")
 
 
-def partir(texto: str, maximo: int = 260, primero: int = 110, segundo: int = 150) -> list[str]:
+def partir(texto: str, maximo: int = 260, primero: int = 70, segundo: int = 140) -> list[str]:
     """Divide en trozos por frases, de tamaño creciente (≈110 → 150 → 260 caracteres).
     El primero suena pronto y dura lo suficiente para que, mientras suena, la app genere el
     segundo; el segundo es corto por lo mismo. Así no queda una pausa larga tras las primeras
@@ -269,6 +287,11 @@ def partir(texto: str, maximo: int = 260, primero: int = 110, segundo: int = 150
             f = f[corte + 1:].strip()
         if f:
             piezas.append(f)
+    # El primer trozo debe ser corto: si la primera frase es larga, se corta en una coma temprana
+    if piezas and len(piezas[0]) > primero + 30:
+        corte = piezas[0].find(", ", 20, primero + 30)
+        if corte > 0:
+            piezas[0:1] = [piezas[0][:corte + 1].strip(), piezas[0][corte + 1:].strip()]
     trozos, actual = [], ""
     for pieza in piezas:
         limite = primero if not trozos else segundo if len(trozos) == 1 else maximo
