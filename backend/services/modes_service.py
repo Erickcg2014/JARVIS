@@ -367,12 +367,12 @@ async def terminar(completado: bool, silencioso: bool = False) -> dict:
     partes = [modo.get("mensaje_fin", "Modo terminado.") if completado
               else f"Modo {sesion['nombre'].lower()} terminado."]
     if minutos:
-        resumen = f"Te enfocaste {_fmt_min(minutos * 60)}"
+        resumen = f"Se enfocó {_fmt_min(minutos * 60)}"
         if pomodoros:
             resumen += f" ({pomodoros} pomodoro{'s' if pomodoros != 1 else ''})"
         partes.append(resumen + "." + (f" {avance}" if avance else ""))
     if sesion.get("retenidos"):
-        partes.append("Mientras estabas concentrado:\n• " + "\n• ".join(sesion["retenidos"]))
+        partes.append("Mientras estaba concentrado:\n• " + "\n• ".join(sesion["retenidos"]))
     texto = " ".join(partes[:2]) + ("\n\n" + partes[2] if len(partes) > 2 else "")
 
     if not silencioso and completado:

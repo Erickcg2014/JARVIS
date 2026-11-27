@@ -470,7 +470,9 @@ async def manejar(texto: str, origen: str = "pc") -> dict | None:
         return {"respuesta": r["texto"], "accion": acc}
 
     if re.fullmatch(r"(?:cual es |como es |dime |muestrame )?(?:el |mi )?horario (?:de|para) (?P<d>manana|hoy)|"
-                    r"que tengo (?:para )?manana", t):
+                    r"que (?:actividades |tareas |cosas )?(?:tengo|hay|me toca) (?:para |programad[oa]s? (?:para )?)?"
+                    r"(?:hoy|manana)|que me toca (?:hacer )?(?:hoy|manana)|(?:dime |muestrame )?(?:mi )?agenda (?:de|para) "
+                    r"(?:hoy|manana)|que tengo (?:para )?manana", t):
         fecha = pdb.hoy() + timedelta(days=0 if "hoy" in t else 1)
         return {"respuesta": pl.horario_dia_texto(fecha), "accion": None}
 

@@ -184,6 +184,12 @@ SILENCIOSOS = {"desayuno", "ducha", "biblia", "almuerzo_comer", "revision", "pla
 # Actividades con alerta de procrastinación (10 min sin empezar → aviso · 25 min → bloqueo automático)
 CON_ALERTA = {"ingles", "datacamp", "versatil", "gimnasio", "cicla_trote", "trabajo", "almuerzo", "aseo_sencillo",
               "aseo_general"}
+# Solo lo que se hace en el computador se «bloquea» (modo estudio/trabajo). Gimnasio, cicla, aseo o ayudar a
+# mamá reciben el recordatorio, pero nunca un modo de enfoque en el PC.
+BLOQUEABLES = {"ingles", "datacamp", "versatil", "trabajo"}
+# Cuando empieza una de estas, se acaba el modo de enfoque que esté activo (el horario manda)
+INTERRUMPEN_TIPOS = {"comida", "ancla", "reunion", "rutina"}
+INTERRUMPEN_CLAVES = {"almuerzo", "gimnasio", "cicla_trote"}
 BLOQUEO_AUTOMATICO_MIN = 25
 DISTRACCIONES = (r"youtube|netflix|facebook|instagram|tiktok|twitch|reddit|twitter|\bx\.com|steam|valorant|"
                  r"league of legends|epic games|9gag|disney\+|prime video|kick\.com|roblox|minecraft")
@@ -249,6 +255,9 @@ async def revisar():
 
     await _ofrecer_grabar_reunion(ahora)
     bloques = bloques_de(ahora.date())
+    if modo_activo.get("activo"):
+        if await _cortar_modo_si_toca(bloques, ahora, modo_activo):
+            modo_activo = modes_service.estado()
     libre_en, ocupa = ocupado_hasta(bloques, ahora)
     for b in bloques:
         if b["estado"] not in ("pendiente", "pospuesto", "reprogramado") or b.get("tipo") in ("lista", "reunion", "hueco"):
@@ -284,6 +293,8 @@ async def revisar():
             _actualizar(b["id"], estado="iniciado", inicio_real=_hhmm(ahora))
             continue
 
+        if b["avisos"] == 0 and ahora >= fin - timedelta(minutes=5):
+            continue                                  # ya casi termina: preguntar «¿arrancamos?» no sirve
         if b["avisos"] == 0:
             _actualizar(b["id"], avisos=1)
             extra = " (segunda vez que lo movemos, ¡ahora sí!)" if b["posposiciones"] >= 2 else ""
@@ -292,12 +303,14 @@ async def revisar():
                           botones_inicio(b["id"]))
         elif b["avisos"] == 1 and ahora >= inicio + timedelta(minutes=AVISO_RESCATE_MIN) and clave in CON_ALERTA:
             _actualizar(b["id"], avisos=2)
+            cola = (" Si en un rato sigue sin arrancar, bloqueo las distracciones." if clave in BLOQUEABLES
+                    else " ¿Lo hacemos ahora o lo muevo?")
             await _avisar(f"⚠️ Señor, «{b['titulo']}» debía empezar a las {_h12(b['hora'])} y ya van "
-                          f"{AVISO_RESCATE_MIN} minutos. Si en un rato sigue sin arrancar, bloqueo las distracciones.",
-                          botones_procrastinacion(b["id"]), tipo="procrastinacion")
+                          f"{AVISO_RESCATE_MIN} minutos.{cola}",
+                          botones_procrastinacion(b["id"], clave in BLOQUEABLES), tipo="procrastinacion")
         elif (b["avisos"] == 2 and ahora >= inicio + timedelta(
                 minutes=min(BLOQUEO_AUTOMATICO_MIN, max(AVISO_RESCATE_MIN + 5, b["duracion"] - 5)))
-              and clave in CON_ALERTA and not modo_activo.get("activo")):
+              and clave in BLOQUEABLES and not modo_activo.get("activo")):
             _actualizar(b["id"], avisos=3)
             r = await _bloquear(b, ahora)
             await _avisar(f"🔒 «{b['titulo']}» sigue sin arrancar. "
@@ -306,12 +319,38 @@ async def revisar():
     await _vigilar_distracciones(ahora)
 
 
+async def _cortar_modo_si_toca(bloques: list[dict], ahora: datetime, modo: dict) -> bool:
+    """Si empezó el almuerzo, una reunión, el gimnasio, la misa… termina el modo de enfoque activo.
+    (No corta el modo trabajo por una reunión: la reunión también es trabajo.)"""
+    from . import modes_service
+    m = ahora.hour * 60 + ahora.minute
+    sesion_bloque = (modes_service._activo or {}).get("bloque_dia_id")
+    for b in bloques:
+        if b["estado"] not in ("pendiente", "reprogramado", "pospuesto", "iniciado") or b["id"] == sesion_bloque:
+            continue
+        clave, tipo = b.get("clave") or "", b.get("tipo") or ""
+        if clave in ESPECIALES or not (tipo in INTERRUMPEN_TIPOS or clave in INTERRUMPEN_CLAVES):
+            continue
+        if modo.get("id") == "trabajo" and tipo == "reunion":
+            continue
+        ini = _m(b["hora"])
+        if not (ini <= m < ini + 3):                     # recién empieza (los 3 primeros minutos)
+            continue
+        r = await modes_service.terminar(completado=False, silencioso=True)
+        await _avisar(f"{b.get('emoji') or '🕗'} Son las {_h12(b['hora'])}: {b['titulo']}. Terminé el modo "
+                      f"{modo.get('nombre', '').lower()} para que pueda ir tranquilo. {r.get('respuesta', '')}",
+                      [[{"texto": f"🔁 Retomar {modo.get('nombre', 'el modo').lower()}",
+                         "data": f"chat:modo {modo.get('id', 'estudio')}"}]])
+        return True
+    return False
+
+
 async def _bloquear(b: dict, ahora: datetime) -> str:
     """Bloquea distracciones el resto del bloque (modo enfoque del tipo de actividad)."""
     from . import modes_service
     fin = _dt(ahora.date(), b["hora"]) + timedelta(minutes=b["duracion"])
     minutos = max(10, int((fin - ahora).total_seconds() // 60))
-    modo = b.get("modo") or ("trabajo" if b.get("clave") == "trabajo" else "estudio")
+    modo = "trabajo" if b.get("clave") == "trabajo" else (b.get("modo") or "estudio")
     r = await modes_service.iniciar(modo, "procrastinacion", minutos, objetivo_id=b.get("objetivo_id"),
                                     bloque_dia_id=b["id"])
     _actualizar(b["id"], estado="iniciado", inicio_real=_hhmm(ahora))
@@ -361,9 +400,11 @@ async def _vigilar_distracciones(ahora: datetime):
             await _avisar(f"🔒 Segunda distracción en {actual['titulo'].lower()}. {r}", [], tipo="procrastinacion")
 
 
-def botones_procrastinacion(bd_id: int) -> list:
-    return [[_b("▶️ Ya empecé", bd_id, "empezar"), _b("⏰ 15 min más", bd_id, "posponer")],
-            [_b("🔒 Bloquear todo", bd_id, "bloquear"), _b("🕘 Mover", bd_id, "mover"), _b("✖️ Omitir", bd_id, "omitir")]]
+def botones_procrastinacion(bd_id: int, bloquear: bool = True) -> list:
+    fila2 = [_b("🕘 Mover", bd_id, "mover"), _b("✖️ Omitir", bd_id, "omitir")]
+    if bloquear:                                  # solo para lo que se hace en el computador
+        fila2.insert(0, _b("🔒 Bloquear todo", bd_id, "bloquear"))
+    return [[_b("▶️ Ya empecé", bd_id, "empezar"), _b("⏰ 15 min más", bd_id, "posponer")], fila2]
 
 
 async def _ofrecer_grabar_reunion(ahora: datetime):

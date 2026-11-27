@@ -31,7 +31,8 @@ ESPECIALES = [
     {
         "clave": "mama", "nombre": "Patricia", "trato": "Señora", "parentesco": "Madre del señor Erick",
         "especialidad": "Decoración; prepara unos quesillos increíbles",
-        "alias": ["mama", "mi mama", "madre", "mi madre", "patricia", "senora patricia", "la cucha", "mami", "ma"],
+        "alias": ["mama", "mi mama", "madre", "mi madre", "patricia", "senora patricia", "la cucha", "mami", "ma",
+                  "patricita", "paty", "pati", "patty", "mamita", "mi mamita", "mamá patricia", "mama patricia"],
         "primera": [
             "Señora Patricia, madre del señor Erick. Es un verdadero placer conocerla. El señor Erick me ha hablado "
             "mucho de usted: dice que tiene un talento increíble para la decoración, que donde usted pone la mano la "
@@ -58,7 +59,8 @@ ESPECIALES = [
     {
         "clave": "papa", "nombre": "Carlos", "trato": "Señor", "parentesco": "Padre del señor Erick",
         "especialidad": "Director de una de las empresas más reconocidas del sector exequial en Colombia",
-        "alias": ["papa", "mi papa", "padre", "mi padre", "carlos", "senor carlos", "pa", "papi", "el viejo"],
+        "alias": ["papa", "mi papa", "padre", "mi padre", "carlos", "senor carlos", "pa", "papi", "el viejo",
+                  "carlitos", "papito", "mi papito", "don carlos", "papa carlos"],
         "primera": [
             "Señor Carlos, padre del señor Erick. Es un honor conocerlo. El señor Erick me ha contado mucho sobre "
             "usted: dirige una de las empresas más reconocidas del sector exequial en Colombia. Es una labor de enorme "
@@ -85,7 +87,9 @@ ESPECIALES = [
     {
         "clave": "hermano", "nombre": "Juan Pablo", "trato": "Joven", "parentesco": "Hermano y cómplice del señor Erick",
         "especialidad": "Degustador experto de hamburguesas y salchipapas",
-        "alias": ["hermano", "mi hermano", "juan", "juan pablo", "juanpa", "juanpi", "el hermano", "joven juan pablo"],
+        "alias": ["hermano", "mi hermano", "juan", "juan pablo", "juanpa", "juanpi", "el hermano", "joven juan pablo",
+                  "juan pablito", "juanpis", "pablito", "pablo", "hermanito", "mi hermanito", "juancho",
+                  "hermano juan", "hermano juan pablo"],
         "primera": [
             "Joven Juan Pablo, hermano y cómplice oficial del señor Erick. Es un placer conocerlo. Me han llegado "
             "reportes de que usted es socio en buena parte de las travesuras de su hermano y, además, un degustador "
@@ -152,13 +156,21 @@ def _personas() -> list[dict]:
     return res
 
 
+TRATOS = r"(?:mi|mis|el|la|a|al|don|dona|senor|senora|joven|hermano|hermana|hermanito|mama|mami|papa|papi|madre|padre)"
+
+
 def buscar(texto: str) -> dict | None:
-    q = norm(texto).strip()
-    q = re.sub(r"^(?:a |al |la |el |los |las )", "", q)
-    for p in _personas():
-        nombres = [norm(p["nombre"]), *[norm(a) for a in p["alias"]]]
-        if q in nombres or (" " not in q and q == norm(p["nombre"]).split(" ")[0]):
-            return p
+    """«Juan», «Juan Pablito», «hermano Juan», «mi mamá», «Patricita», «don Carlos»… → la persona."""
+    q = re.sub(r"[^\w ]", " ", norm(texto))
+    q = re.sub(r"\s+", " ", q).strip()
+    q = re.sub(r"^(?:a |al |los |las )", "", q)
+    variantes = [q, re.sub(rf"^(?:{TRATOS} )+", "", q), re.sub(rf"(?: {TRATOS})+$", "", q)]
+    personas = _personas()
+    for v in [x for x in variantes if x]:
+        for p in personas:
+            nombres = [norm(p["nombre"]), *[norm(a) for a in p["alias"]]]
+            if v in nombres or (" " not in v and v == norm(p["nombre"]).split(" ")[0]):
+                return p
     return None
 
 
@@ -216,6 +228,23 @@ def _agregar_invitado(nombre: str):
     pdb.guardar_ajuste("invitados_activos", inv)
 
 
+async def _privado_por_telegram(t: str) -> dict:
+    from . import planificador as pl
+    from .metricas import es_prueba
+    if es_prueba():
+        return {"respuesta": "🧪 Le enviaría su horario por Telegram.", "accion": None}
+    fecha = pdb.hoy() + timedelta(days=1 if "manana" in t else 0)
+    texto = pl.horario_dia_texto(fecha)
+    try:
+        from . import telegram_bot
+        await telegram_bot.send_to_owner(f"🔒 Lo que me pidió (había visitas):\n\n{texto}")
+    except Exception as e:
+        print(f"⚠️ No pude enviar lo privado a Telegram: {e}")
+        return {"respuesta": "Es información privada, señor. Pídamela por Telegram, o diga «ya estamos solos».",
+                "accion": None}
+    return {"respuesta": "Con gusto, señor. Como hay visitas, se lo envié a su Telegram.", "accion": None}
+
+
 def contexto_invitados() -> str:
     nombres = modo_invitado()
     if not nombres:
@@ -231,8 +260,10 @@ def contexto_invitados() -> str:
             "\nTrátalos por su trato y nombre, con calidez y algo de humor elegante. REGLAS DE PRIVACIDAD (estrictas): "
             "no menciones finanzas, SOS, tentaciones, días limpio, filtros o bloqueos, objetivos, horario, hábitos, "
             "memorias personales ni lo que el señor Erick ha hecho o dejado de hacer (ni logros ni fallas). Si te "
-            "preguntan por eso, responde con amabilidad que es información privada del señor Erick. Puedes conversar, "
-            "responder preguntas generales y hablar de ti.")
+            "preguntan por eso, responde con amabilidad que es información privada del señor Erick y que, si es él, "
+            "se la puedes enviar a su Telegram o puede decir «ya estamos solos». Puedes conversar, "
+            "responder preguntas generales y hablar de ti. Lo que dijiste al saludarlos (sus gustos, talentos, "
+            "anécdotas) son datos que el señor Erick registró a propósito: no te retractes ni te disculpes por ellos.")
 
 
 # ════════════════════════════════════════════════════════════
@@ -359,11 +390,16 @@ RELACIONES = r"(?:amig[oa]|prim[oa]|ti[oa]|abuel[oa]|novi[oa]|compa(?:n|ñ)er[oa
 
 def _partes_invitados(texto: str) -> list[tuple[str, str]]:
     """«sí, está mi mamá y mi amiga Laura» → [("mi mama", ""), ("Laura", "amiga")]."""
-    t = re.sub(r"^\s*(?:(?:oye|hey)\s+)?jarvis[,.\s]*", "", texto.strip(), flags=re.I)
-    t = re.sub(r"^\s*(?:si|sí|claro|asi es|efectivamente|correcto)[,.\s]*", "", t, flags=re.I)
-    t = re.sub(r"^(?:esta|está|estan|están|es|son|tenemos a|te presento a|le presento a|saluda a|saludale a|"
-               r"salúdale a|saludala a|salúdala a|estoy con|estamos con|me acompaña|me acompañan|aquí está|"
-               r"aqui esta|aquí están|aqui estan|vino|vinieron|llegó|llego|llegaron)\s+", "", t.strip(), flags=re.I)
+    t = texto.strip()
+    relleno = (r"^(?:(?:oye|hey)\s+)?jarvis[,.\s]+|^(?:si|sí|claro|asi es|así es|efectivamente|correcto)[,.\s]+|"
+               r"^(?:esta|está|estan|están|es|son|tenemos a|tenemos|te presento a|le presento a|saluda a|saludale a|"
+               r"salúdale a|saludala a|salúdala a|saluda al|estoy con|estamos con|me acompaña|me acompañan|aquí está|"
+               r"aqui esta|aquí están|aqui estan|vino|vinieron|llegó|llego|llegaron)\s+")
+    for _ in range(4):                     # «sí, Jarvis, tenemos a …»: quita los rellenos en cualquier orden
+        nuevo = re.sub(relleno, "", t, flags=re.I).strip()
+        if nuevo == t:
+            break
+        t = nuevo
     t = re.sub(r"\s+(?:est[aá]n? aqu[ií]|me acompaña|vino|lleg[oó])\s*$", "", t, flags=re.I)
     res = []
     for parte in re.split(r",|\s+y\s+|\s+e\s+", t):
@@ -409,6 +445,12 @@ async def manejar(texto: str, origen: str = "pc") -> dict | None:
     if es_fin(t):
         return {"respuesta": random.choice(["Con gusto, señor.", "Entendido, señor."]),
                 "accion": {"tipo": "fin_conversacion"}}
+
+    # Con invitados, el señor pide algo suyo → se lo mando en privado a Telegram
+    if modo_invitado() and origen != "telegram" and re.search(
+            r"\b(?:que (?:actividades|tareas|pendientes|reuniones) tengo|que tengo (?:para )?(?:hoy|manana)|"
+            r"que me toca|mi horario|el horario|mi agenda|que sigue|que hay (?:para )?hoy)\b", t):
+        return await _privado_por_telegram(t)
 
     # Fin del modo invitado
     if re.fullmatch(r"(?:ya )?(?:estamos solos|se fueron|ya se fueron|ya no hay invitados|modo normal|"
