@@ -195,19 +195,74 @@ def _h12(hhmm: str) -> str:
     return h12(hhmm)
 
 
+def _m(hhmm: str) -> int:
+    h, m = hhmm.split(":")[:2]
+    return int(h) * 60 + int(m)
+
+
+def ocupado_hasta(bloques: list[dict], ahora: datetime) -> tuple[int | None, int | None]:
+    """¿El señor está ocupado ahora? → (minuto en que se libera, id del bloque que lo ocupa).
+    Cuenta: «estoy en reunión», una reunión del calendario en curso, una actividad iniciada
+    y la rutina de la mañana que va en este momento."""
+    m = ahora.hour * 60 + ahora.minute
+    fin, quien = None, None
+    oh = pdb.ajuste("ocupado_hasta")
+    if oh:
+        if oh[:10] == ahora.date().isoformat() and _m(oh[11:16]) > m:
+            fin = _m(oh[11:16])
+        else:
+            pdb.guardar_ajuste("ocupado_hasta", None)
+    for b in bloques:
+        if b["estado"] in ("hecho", "omitido", "reemplazado") or b.get("tipo") in ("lista", "hueco") \
+                or b.get("clave") in ESPECIALES:
+            continue
+        ini = _m(b.get("inicio_real") or b["hora"]) if b["estado"] == "iniciado" else _m(b["hora"])
+        f = ini + int(b["duracion"])
+        actual = ini <= m < f and (b["estado"] == "iniciado" or b.get("tipo") == "reunion"
+                                   or (b.get("clave") in SILENCIOSOS and b["estado"] != "pendiente"))
+        if actual and (fin is None or f > fin):
+            fin, quien = f, b["id"]
+    return fin, quien
+
+
+def _correr(b: dict, desde: int) -> None:
+    """Lo que se cruza con algo en curso empieza cuando el señor queda libre (el trabajo conserva su fin)."""
+    from . import horario_edicion as ed
+    ini, dur = _m(b["hora"]), int(b["duracion"])
+    if b.get("clave") == "trabajo":
+        dur = ini + dur - desde
+        if dur < 20:
+            _actualizar(b["id"], estado="reemplazado", motivo="cruzado con reunión u otra actividad")
+            return
+    _actualizar(b["id"], hora=f"{desde // 60:02d}:{desde % 60:02d}", duracion=dur, avisos=0, preaviso=1,
+                estado="reprogramado")
+    try:
+        ed._sync([b["id"]])
+    except Exception:
+        pass
+
+
 async def revisar():
     ahora = pdb.ahora()
     from . import modes_service
     modo_activo = modes_service.estado()
 
     await _ofrecer_grabar_reunion(ahora)
-    for b in bloques_de(ahora.date()):
+    bloques = bloques_de(ahora.date())
+    libre_en, ocupa = ocupado_hasta(bloques, ahora)
+    for b in bloques:
         if b["estado"] not in ("pendiente", "pospuesto", "reprogramado") or b.get("tipo") in ("lista", "reunion", "hueco"):
             continue
         inicio = _dt(ahora.date(), b["hora"])
         fin = inicio + timedelta(minutes=max(b["duracion"], 15))
         clave = b.get("clave") or ""
         if clave in SILENCIOSOS:
+            continue
+        # Ocupado (reunión, otra actividad en marcha): no se avisa; se corre para cuando quede libre
+        if (libre_en is not None and b["id"] != ocupa and clave not in ESPECIALES
+                and _m(b["hora"]) < libre_en and ahora >= inicio - timedelta(minutes=PREAVISO_MIN)):
+            if ahora >= inicio:
+                _correr(b, libre_en)
             continue
 
         # Aviso 5 minutos antes (solo bloques con actividad, no anclas de sistema)
@@ -224,7 +279,8 @@ async def revisar():
             continue
 
         # ¿Ya está en un modo compatible? Entonces cuenta como iniciado
-        if modo_activo.get("activo") and b["modo"] and modo_activo.get("id") == b["modo"]:
+        modo_b = b["modo"] or ("trabajo" if clave == "trabajo" else None)
+        if modo_activo.get("activo") and modo_b and modo_activo.get("id") == modo_b:
             _actualizar(b["id"], estado="iniciado", inicio_real=_hhmm(ahora))
             continue
 
@@ -535,7 +591,7 @@ def plan_del_dia_texto() -> str:
     partes = []
     prios = obj.prioridades_hoy()
     if prios:
-        partes.append("🎯 Para no atrasarte, hoy conviene:\n" + "\n".join(f"  • {p['sugerencia']}" for p in prios))
+        partes.append("🎯 Para no atrasarse, hoy conviene:\n" + "\n".join(f"  • {p['sugerencia']}" for p in prios))
     bloques = [b for b in _visibles(bloques_de()) if b["estado"] in ("pendiente", "pospuesto", "reprogramado")]
     if bloques:
         partes.append("🗓️ Su horario:\n" + "\n".join(f"  • {_h12(b['hora'])} {b['titulo']} ({b['duracion']} min)" for b in bloques))

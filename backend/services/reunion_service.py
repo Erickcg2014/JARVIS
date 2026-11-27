@@ -213,6 +213,8 @@ async def manejar(texto: str, origen: str = "pc") -> dict | None:
                     r"finalizo|finalizar|deten|detente|para|parar|detener|corta|fin de)\s+"
                     r"(?:con\s+|de\s+)?(?:la\s+|el\s+)?(?:reunion|grabacion|grabar)(?:\s+sin\s+acta)?"
                     r"(?:\s+(?:gracias|por favor|jarvis))*", t):
+        if not grabando():
+            return None              # no hay grabación: «terminé la reunión» lo atiende el horario
         if metricas.es_prueba():
             return {"respuesta": "🧪 Detendría la grabación.", "accion": None}
         return {"respuesta": await detener(hacer_acta="sin acta" not in t), "accion": None}

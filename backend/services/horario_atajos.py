@@ -14,7 +14,7 @@ la herramienta editar_horario.
 """
 import asyncio
 import re
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from . import horario_edicion as ed
 from . import planificador as pl
@@ -53,16 +53,19 @@ def despertar() -> dict:
                                     (hoy.isoformat(), ahora.strftime("%H:%M")))]
     if tarde > 15 and perdido:
         nombres = ", ".join(f"{f['emoji']} {f['titulo'].lower()}" for f in perdido[:4])
+        pdb.guardar_ajuste("pregunta_reprogramar", ahora.isoformat(timespec="seconds"))   # «sí…» la responde
         txt += (f"\n\nSegún el plan ya debían haber pasado: {nombres}. ¿Reprogramo el día desde ahora? "
                 "(desayuno, " + ("cicla, " if any(f["clave"] == "cicla_trote" for f in perdido) else "") +
                 "ducha y Biblia, y reacomodo lo demás)")
-        return {"respuesta": txt, "accion": {"tipo": "botones", "botones": [[
+        return {"respuesta": txt.replace("m..", "m."), "accion": {"tipo": "botones", "botones": [[
             {"texto": "🔄 Sí, reprogramar", "data": "chat:reprograma mi dia desde ahora"},
             {"texto": "Dejarlo así", "data": "chat:deja el horario como esta"}]]}}
-    return {"respuesta": txt + "\nA desayunar: 20 minutos y seguimos con la rutina.", "accion": None}
+    return {"respuesta": (txt + "\nA desayunar: 20 minutos y seguimos con la rutina.").replace("m..", "m."),
+            "accion": None}
 
 
 async def reprogramar_desde_ahora() -> dict:
+    pdb.guardar_ajuste("pregunta_reprogramar", None)
     hoy = pdb.hoy()
     ahora = pdb.ahora()
     t = ahora.hour * 60 + ahora.minute
@@ -187,6 +190,119 @@ async def comenzar(que: str, minutos: int | None = None, crear: bool = True) -> 
                          "antes de terminar.", "accion": None}
 
 
+# ── Terminar una actividad · reuniones · lo que sigue ─────────
+
+NO_CADENA = ("lista", "hueco", "reunion")
+SISTEMA = ("despertar", "revision", "verificacion", "plan_semanal", "cama")
+
+
+def _fin(b: dict) -> int:
+    return pl._m(b.get("inicio_real") or b["hora"]) + int(b["duracion"])
+
+
+def _siguiente(hoy, ahora_m: int, excluir: int | None = None) -> dict | None:
+    """Lo próximo por hacer: primero lo atrasado (debía empezar y no ha empezado), luego lo que viene."""
+    filas = [f for f in pdb.filas("SELECT * FROM bloques_dia WHERE fecha = ? AND estado IN ('pendiente', "
+                                  "'reprogramado', 'pospuesto') ORDER BY hora", (hoy.isoformat(),))
+             if f["id"] != excluir and f.get("tipo") not in NO_CADENA and f.get("clave") not in SISTEMA]
+    atrasados = [f for f in filas if pl._m(f["hora"]) <= ahora_m < pl._m(f["hora"]) + f["duracion"]
+                 or (pl._m(f["hora"]) < ahora_m and f["clave"] in RUTINA)]
+    if atrasados:
+        return atrasados[0]
+    return next((f for f in filas if pl._m(f["hora"]) > ahora_m), None)
+
+
+def _traer_a_ahora(f: dict, ahora_m: int) -> dict:
+    """Si lo siguiente ya debía haber empezado, lo pone desde ahora (el trabajo conserva su hora de fin)."""
+    ini = pl._m(f["hora"])
+    if ini >= ahora_m:
+        return f
+    t = ahora_m + (5 - ahora_m % 5) % 5 if ahora_m % 5 else ahora_m
+    if f["clave"] == "trabajo" or f.get("tipo") == "trabajo":
+        dur = ini + f["duracion"] - t
+        if dur < 20:
+            pdb.ejecutar("UPDATE bloques_dia SET estado = 'reemplazado' WHERE id = ?", (f["id"],))
+            return {**f, "estado": "reemplazado"}
+    else:
+        dur = f["duracion"]
+    # avisos = 1: sin el «¿arrancamos?» repetido; la alerta de los 10 min cuenta desde ahora
+    pdb.ejecutar("UPDATE bloques_dia SET hora = ?, duracion = ?, avisos = 1, preaviso = 1, estado = 'reprogramado' "
+                 "WHERE id = ?", (pl._hhmm(t), dur, f["id"]))
+    ed._sync([f["id"]])
+    return {**f, "hora": pl._hhmm(t), "duracion": dur}
+
+
+def _texto_siguiente(hoy, ahora_m: int, excluir: int | None = None) -> str:
+    sig = _siguiente(hoy, ahora_m, excluir)
+    if sig:
+        sig = _traer_a_ahora(sig, ahora_m)
+        if sig.get("estado") == "reemplazado":
+            sig = _siguiente(hoy, ahora_m, sig["id"])
+    if not sig:
+        return "No queda nada más en el horario de hoy."
+    fin = pl.h12(pl._hhmm(pl._m(sig["hora"]) + sig["duracion"]))
+    if pl._m(sig["hora"]) <= ahora_m:
+        palabra = sig["titulo"].lower().split()[0] if sig["clave"] in RUTINA else sig["titulo"].lower()
+        return (f"Ahora sigue {sig['emoji']} {sig['titulo']} ({pl.duracion_txt(sig['duracion'])}, hasta las {fin}). "
+                f"Cuando termine, dígame «terminé {palabra}».")
+    return f"Lo siguiente: {sig['emoji']} {sig['titulo']} a las {pl.h12(sig['hora'])} (hasta las {fin})."
+
+
+async def terminar(que: str) -> dict:
+    """«Terminé desayuno / ducha / Biblia / la reunión / trabajo» → lo marca hecho y dice qué sigue."""
+    from . import horario_service, metricas
+    hoy, ahora = pdb.hoy(), pdb.ahora()
+    ahora_m = ahora.hour * 60 + ahora.minute
+    t = norm(que)
+    filas = pdb.filas("SELECT * FROM bloques_dia WHERE fecha = ? AND estado IN ('iniciado', 'pendiente', "
+                      "'reprogramado', 'pospuesto') AND tipo NOT IN ('lista', 'hueco') ORDER BY hora", (hoy.isoformat(),))
+    if re.search(r"\breunion", t):
+        cands = [f for f in filas if f.get("tipo") == "reunion"]
+    else:
+        clave = ed.clave_de(que)
+        cands = [f for f in filas if f["clave"] == clave] if clave else \
+            [f for f in filas if t and (norm(f["titulo"]) in t or t in norm(f["titulo"]))]
+    if not cands:
+        return {"respuesta": (f"No tengo «{que.strip()}» pendiente en el horario de hoy, señor. "
+                              + _texto_siguiente(hoy, ahora_m)).replace("m..", "m."), "accion": None}
+    iniciados = [f for f in cands if f["estado"] == "iniciado"]
+    b = iniciados[0] if iniciados else min(cands, key=lambda f: abs(pl._m(f["hora"]) - ahora_m))
+    if metricas.es_prueba():
+        return {"respuesta": f"🧪 Marcaría {b['titulo']} como hecho.", "accion": None}
+    if b.get("tipo") == "reunion":
+        pdb.ejecutar("UPDATE bloques_dia SET estado = 'hecho' WHERE id = ?", (b["id"],))
+        pdb.guardar_ajuste("ocupado_hasta", None)
+        txt = f"✅ Reunión terminada a las {pl.h12(ahora.strftime('%H:%M'))}."
+    else:
+        r = await horario_service.accion(b["id"], "hecho", "voz")
+        pdb.ejecutar("UPDATE bloques_dia SET verificado = CASE WHEN COALESCE(verificado, '') = '' THEN 'si' "
+                     "ELSE verificado END WHERE id = ?", (b["id"],))
+        txt = f"✅ Listo: {b.get('emoji') or ''} {b['titulo']}.".replace("  ", " ")
+    texto = f"{txt} {_texto_siguiente(hoy, ahora_m, b['id'])}"
+    return {"respuesta": texto.replace("m..", "m."), "accion": None}
+
+
+def en_reunion(que: str = "") -> dict:
+    """«Estoy en la reunión (de GBA de las 10)» → pausa los avisos hasta que termine."""
+    hoy, ahora = pdb.hoy(), pdb.ahora()
+    ahora_m = ahora.hour * 60 + ahora.minute
+    reus = pdb.filas("SELECT * FROM bloques_dia WHERE fecha = ? AND tipo = 'reunion' AND estado NOT IN "
+                     "('hecho', 'omitido') ORDER BY hora", (hoy.isoformat(),))
+    b = next((r for r in reus if pl._m(r["hora"]) - 20 <= ahora_m < pl._m(r["hora"]) + r["duracion"]), None)
+    if b:
+        fin_m = max(pl._m(b["hora"]) + b["duracion"], ahora_m + 15)
+        pdb.ejecutar("UPDATE bloques_dia SET estado = 'iniciado', inicio_real = ? WHERE id = ?",
+                     (ahora.strftime("%H:%M"), b["id"]))
+    else:
+        fin_m = ahora_m + 60                       # no está en el calendario: 1 hora por defecto
+    pdb.guardar_ajuste("ocupado_hasta", f"{hoy.isoformat()}T{pl._hhmm(fin_m)}")
+    hasta = pl.h12(pl._hhmm(fin_m))
+    txt = (f"📞 Entendido, señor: en la reunión hasta las {hasta}. No le mando avisos mientras tanto y corro lo "
+           f"que se cruce para después.") if b else \
+          (f"📞 Entendido, señor. No la tengo en el calendario: pauso los avisos hasta las {hasta}.")
+    return {"respuesta": (txt + " Al salir, dígame «terminé la reunión».").replace("m..", "m."), "accion": None}
+
+
 # ── Atajos ────────────────────────────────────────────────────
 
 def _minutos(t: str) -> int | None:
@@ -209,6 +325,46 @@ async def manejar(texto: str, origen: str = "pc") -> dict | None:
     def simulado(que: str) -> dict:
         return {"respuesta": f"🧪 {que} (modo prueba: no cambié nada).", "accion": None}
 
+    # Respuesta a «¿Reprogramo el día desde ahora?» (hasta 60 min después de preguntarla)
+    pregunta = pdb.ajuste("pregunta_reprogramar")
+    if pregunta and not prueba:
+        try:
+            vigente = (pdb.ahora() - datetime.fromisoformat(pregunta)).total_seconds() < 3600
+        except Exception:
+            vigente = False
+        if not vigente:
+            pdb.guardar_ajuste("pregunta_reprogramar", None)
+        elif re.match(r"^(?:si|dale|ok|okey|listo|claro|de una|hagale|hagamosle|bueno|perfecto|por favor|"
+                      r"reprograma\w*|hazlo)\b", t):
+            r = await reprogramar_desde_ahora()
+            m = re.search(r"(?:voy a|vamos a|empiezo (?:con|a)|arranco (?:con|a)|ya estoy) (?:el |la |a )?"
+                          r"(?P<q>desayun\w*|duch\w*|banar\w*|biblia|orar|trot\w*|cicla\w*)", t)
+            if m:
+                c = await comenzar(m.group("q"), None, crear=False)
+                r["respuesta"] += "\n\n" + c["respuesta"]
+            return r
+        elif re.match(r"^(?:no|dejalo|deja asi|asi esta bien)\b", t):
+            pdb.guardar_ajuste("pregunta_reprogramar", None)
+            return {"respuesta": "Entendido, señor. El horario queda como está.", "accion": None}
+
+    # Solo la primera frase: «Terminé Biblia, ¿sigo con inglés o con trabajo?» → «termine biblia»
+    primera = norm(re.split(r"[,.;:?¿!¡]| y (?:ahora|luego|sigo)\b", original)[0])
+    m = re.match(r"^(?:ya )?(?:termine|acabe|finalice|listo con|ya hice|complete)(?: con| de)? (?:el |la |los |las |mi )?"
+                 r"(?P<q>.{3,60})$", primera)
+    if m and not re.search(r"\bgrabacion\b", t):
+        return await terminar(m.group("q"))
+
+    if re.fullmatch(r"(?:(?:como )?(?:esta|va) (?:el )?(?:google )?calendar(?:io)?|estado del (?:google )?calendar(?:io)?|"
+                    r"revisa (?:el )?(?:google )?calendar(?:io)?)", t):
+        return {"respuesta": await asyncio.to_thread(pl.estado_calendario), "accion": None}
+    if re.fullmatch(r"(?:sincroniza|actualiza|guarda|pasa|escribe) (?:el horario (?:de hoy )?(?:en|a|al) )?(?:el |mi )?"
+                    r"(?:google )?calendar(?:io)?(?: de hoy)?|(?:guarda|pasa) el horario (?:de hoy )?(?:en|a|al) (?:el )?calendario", t):
+        return simulado("Escribiría el horario de hoy en Google Calendar") if prueba else \
+            {"respuesta": await pl.sincronizar_hoy(), "accion": None}
+
+    if re.match(r"^(?:estoy|ya estoy|entre|ya entre|me meti|estoy entrando)(?: en| a)? (?:la |una |mi )?reunion\b", t):
+        return simulado("Pausaría los avisos durante la reunión") if prueba else en_reunion(t)
+
     if re.match(r"^(?:ya )?(?:me )?(?:acabo de (?:despertar|levantar)(?:me)?|me acabo de (?:despertar|levantar)|"
                 r"ya me (?:desperte|levante)|me desperte|desperte|me levante|ya estoy despierto)\b", t):
         return simulado("Anotaría la hora de despertar") if prueba else despertar()
@@ -219,8 +375,11 @@ async def manejar(texto: str, origen: str = "pc") -> dict | None:
     if re.fullmatch(r"deja(?:r)? el horario como esta|dejalo asi", t):
         return {"respuesta": "Entendido, señor. El horario queda como está.", "accion": None}
 
-    m = re.match(r"^(?:comenzare|comenzaré|voy a comenzar|voy a empezar|empezare|empiezo|arranco|inicio|voy a iniciar|"
-                 r"comienzo|ya empece|empece)(?: con| a| el| la)? (?P<q>.+)$", t)
+    m = re.match(r"^(?:comenzare|voy a comenzar|voy a empezar|empezare|empiezo|arranco|inicio|voy a iniciar|"
+                 r"iniciare|comienzo|ya empece|empece|ya inicie|inicie|sigo|seguire|voy con|voy a seguir)"
+                 r"(?: con| a| el| la)? (?P<q>.+)$", t)
+    if m and ("?" in original or re.search(r"\bo (?:con |el |la )?", m.group("q"))):
+        m = None                                  # es una pregunta («¿sigo con inglés o con trabajo?»): la IA
     if m and len(m.group("q")) > 2:
         return await comenzar(m.group("q"), _minutos(t))
 

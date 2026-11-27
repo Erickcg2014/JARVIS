@@ -150,12 +150,20 @@ async def resumen_del_dia() -> str:
     meses = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio",
              "agosto", "septiembre", "octubre", "noviembre", "diciembre"]
     fecha = f"{dias[hoy.weekday()]} {hoy.day} de {meses[hoy.month - 1]}"
-    return (
-        f"☀️ Buenos días, Erick. Hoy es {fecha}.\n\n"
-        f"{await agenda_texto('today')}\n\n"
-        f"{await tareas_texto(5)}\n\n"
-        "¡Que tengas un gran día! 💪"
-    )
+    from . import productividad_db as pdb
+    from .planificador import h12
+    reus = pdb.filas("SELECT hora, duracion, titulo FROM bloques_dia WHERE fecha = ? AND tipo = 'reunion' "
+                     "AND estado NOT IN ('omitido') ORDER BY hora", (hoy.date().isoformat(),))
+    if reus:
+        def _fin(r):
+            h, m = map(int, r["hora"].split(":"))
+            t = h * 60 + m + r["duracion"]
+            return f"{t // 60:02d}:{t % 60:02d}"
+        agenda = "📞 Reuniones de hoy:\n" + "\n".join(f"  • {h12(r['hora'])}–{h12(_fin(r))} {r['titulo']}" for r in reus)
+    else:
+        agenda = "📞 Hoy no tiene reuniones."
+    tareas = (await tareas_texto(5)).replace("No tienes tareas pendientes", "No tiene tareas pendientes")
+    return f"☀️ Buenos días, señor. Hoy es {fecha}.\n\n{agenda}\n\n{tareas}"
 
 
 # ════════════════════════════════════════════════════════════

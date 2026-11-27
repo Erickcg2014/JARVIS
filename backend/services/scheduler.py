@@ -51,7 +51,7 @@ async def _seguro(coro, nombre: str):
     try:
         await coro
     except Exception as e:
-        print(f"⚠️ Tarea programada «{nombre}» falló: {e}")
+        print(f"❌ Tarea programada «{nombre}» falló: {e}")
 
 
 async def buenos_dias():
@@ -60,7 +60,7 @@ async def buenos_dias():
         mensaje = await resumen_del_dia()
     except Exception as e:
         print(f"⚠️ No pude armar el resumen del día: {e}")
-        mensaje = "☀️ Buenos días, Erick. Tu día comienza ahora."
+        mensaje = "☀️ Buenos días, señor."
     try:
         from .crecimiento_service import bloque_buenos_dias
         extra = await bloque_buenos_dias()
@@ -75,6 +75,14 @@ async def buenos_dias():
             mensaje += "\n\n" + plan
     except Exception as e:
         print(f"⚠️ Plan del día: {e}")
+    try:
+        from .planificador import estado_calendario
+        from . import productividad_db as _pdb
+        est = estado_calendario()
+        if _pdb.ajuste("gcal_error") or " 0 de " in est.splitlines()[0]:
+            mensaje += "\n\n" + est                # solo si algo no cuadra
+    except Exception as e:
+        print(f"⚠️ Estado del calendario: {e}")
     try:
         from .finanzas_service import linea_manana
         fin = await linea_manana()
@@ -166,7 +174,12 @@ async def horario_de_manana():
 async def guardar_calendario():
     """10 p. m.: guarda en Google Calendar el horario de mañana."""
     from .planificador import guardar_calendario_manana
-    await _seguro(guardar_calendario_manana(), "guardar calendario")
+
+    async def _hacer():
+        aviso = await guardar_calendario_manana()
+        if aviso:                                  # falló: el señor se entera (antes se perdía en el log)
+            await _notify("notificacion", aviso)
+    await _seguro(_hacer(), "guardar calendario")
 
 
 async def cierre_semanal():

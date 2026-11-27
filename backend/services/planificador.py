@@ -546,7 +546,8 @@ def planear(desde: date, hasta: date, ocupado_trabajo: dict | None = None) -> li
             return max(_m("08:00"), fin_manana[d])
         return None if _es_finde(td) else _m(g.get("hora", "16:15"))
 
-    # 4) Bloques de trabajo: la jornada menos lo personal; las reuniones de GBA quedan dentro
+    # 4) Bloques de trabajo: la jornada menos lo personal y menos las reuniones (un bloque nunca empieza ni
+    #    sigue durante una reunión: termina cuando ella empieza y el siguiente arranca cuando ella termina)
     gym_temprano = [d for d in dias if tipos[d] == "laboral" and pdb.ajuste(f"gym_manana:{d.isoformat()}")]
     for d in gym_temprano:                       # el gimnasio de la mañana va antes que el trabajo
         if aplica(g, d):
@@ -559,7 +560,7 @@ def planear(desde: date, hasta: date, ocupado_trabajo: dict | None = None) -> li
             continue
         quitar = pdb.ajuste(f"trabajo_quitar:{d.isoformat()}") or ""
         ini, fin = max(_m(trabajo_cfg["inicio"]), fin_manana[d]), fin_trabajo(d)
-        tramos = _libres(ocupado[d], ini, fin)
+        tramos = _libres(sorted(list(ocupado[d]) + [tuple(r) for r in reuniones[d]]), ini, fin)
         if quitar == "manana":
             tramos = [x for x in tramos if x[0] >= almuerzo_ini[d]]
         elif quitar == "tarde":
@@ -573,8 +574,8 @@ def planear(desde: date, hasta: date, ocupado_trabajo: dict | None = None) -> li
                 dur = min(int(trabajo_cfg["bloque_max"]), b_ - t)
                 if 0 < (b_ - t) - dur < 30:          # no dejar un pedacito suelto al final
                     dur = b_ - t
-                junto = [r for r in reuniones[d] if r[0] < t + dur and r[1] > t]
-                nota = ("Incluye reunión: " + ", ".join(f"{h12(x)}–{h12(y)}" for x, y in junto)) if junto else ""
+                despues = next((r for r in reuniones[d] if r[0] == t + dur), None)
+                nota = f"Sigue reunión a las {h12(despues[0])}" if despues else ""
                 poner(tw, d, t, dur, nota=nota, verificar="noche" if primero else None)
                 primero = False
                 t += dur + int(trabajo_cfg["pausa"])
@@ -682,23 +683,65 @@ async def sincronizar_eventos(ids: list[int] | None = None, borrar: list[str] | 
     """Escribe en Google Calendar los bloques indicados (en segundo plano)."""
     from . import gcal
 
-    def _hacer():
+    def _hacer() -> int:
+        n = 0
         for e in borrar or []:
-            gcal.borrar_evento(e)
+            try:
+                gcal.borrar_evento(e)
+            except Exception:
+                pass
         for bid in ids or []:
             bd = pdb.fila("SELECT * FROM bloques_dia WHERE id = ?", (bid,))
             if not bd or not _sincronizable(bd):
                 continue
-            try:
-                eid = gcal.guardar_evento(bd)
-                pdb.ejecutar("UPDATE bloques_dia SET evento_id = ? WHERE id = ?", (eid, bid))
-            except Exception as e:
-                print(f"⚠️ No pude escribir «{bd['titulo']}» en Google Calendar: {e}")
-                return
+            eid = gcal.guardar_evento(bd)             # si falla, se registra abajo (una vez)
+            pdb.ejecutar("UPDATE bloques_dia SET evento_id = ? WHERE id = ?", (eid, bid))
+            n += 1
+        return n
     try:
-        await asyncio.to_thread(_hacer)
+        n = await asyncio.to_thread(_hacer)
+        if n:
+            pdb.guardar_ajuste("gcal_error", None)
+        return n
     except Exception as e:
-        print(f"⚠️ Sincronizando calendario: {e}")
+        motivo = gcal.ultimo_error or str(e)
+        pdb.guardar_ajuste("gcal_error", {"cuando": pdb.ahora().isoformat(timespec="minutes"), "motivo": motivo[:300]})
+        print(f"❌ Google Calendar: no pude escribir el horario ({motivo[:200]})")
+        return -1
+
+
+def estado_calendario(fecha: date | None = None) -> str:
+    """Diagnóstico: ¿el horario de hoy está en Google Calendar? ¿en qué calendario? ¿qué falla?"""
+    from . import gcal
+    fecha = fecha or pdb.hoy()
+    filas = [f for f in pdb.filas("SELECT * FROM bloques_dia WHERE fecha = ? AND origen IN ('plan', 'extra') AND "
+                                  "estado NOT IN ('omitido', 'reemplazado')", (fecha.isoformat(),)) if _sincronizable(f)]
+    con = sum(1 for f in filas if f.get("evento_id"))
+    lineas = [f"🗓️ Google Calendar · {fecha.isoformat()}: {con} de {len(filas)} bloques guardados."]
+    try:
+        cid = gcal.calendario_jarvis()
+        lineas.append("📒 Calendario: «Jarvis» (aparte). En la app de Google Calendar active «Jarvis» en la lista de "
+                      "calendarios para verlo." if cid != "primary" else "📒 Calendario: el principal (con «◆»).")
+        cuenta = gcal.info().get("cuenta")
+        if cuenta:
+            lineas.append(f"👤 Cuenta: {cuenta}")
+    except Exception as e:
+        lineas.append(f"❌ No me puedo conectar a Google: {gcal.ultimo_error or e}")
+    err = pdb.ajuste("gcal_error")
+    if err:
+        lineas.append(f"⚠️ Último error ({err['cuando'][11:16]}): {err['motivo']}")
+    return "\n".join(lineas)
+
+
+async def sincronizar_hoy() -> str:
+    """«Sincroniza el calendario»: escribe ya todo lo de hoy (y mañana, si ya se guardó)."""
+    hoy = pdb.hoy()
+    ids = [f["id"] for f in pdb.filas("SELECT id FROM bloques_dia WHERE fecha = ? AND origen IN ('plan', 'extra') "
+                                      "AND estado NOT IN ('omitido', 'reemplazado')", (hoy.isoformat(),))]
+    n = await sincronizar_eventos(ids)
+    if n is not None and n < 0:
+        return estado_calendario(hoy)
+    return f"✅ Listo, señor: escribí {n} bloques de hoy en Google Calendar.\n" + estado_calendario(hoy)
 
 
 def _sincronizable(bd: dict) -> bool:
@@ -718,8 +761,7 @@ async def sincronizar_dia(fecha: date):
     ids = [f["id"] for f in pdb.filas("SELECT id FROM bloques_dia WHERE fecha = ? AND origen IN ('plan', 'extra') "
                                       "AND estado NOT IN ('omitido', 'reemplazado')", (fecha.isoformat(),))]
     pdb.guardar_ajuste(f"cal_guardado:{fecha.isoformat()}", True)
-    await sincronizar_eventos(ids)
-    return len(ids)
+    return await sincronizar_eventos(ids)
 
 
 async def armar_semana(desde: date | None = None, avisar: bool = True) -> str:
@@ -786,6 +828,17 @@ async def vigilar_calendario(notificar):
     nuevas = [x for x in actual if x not in previo and x[1] > ahora_m]
     liberadas = [x for x in previo if x not in actual and x[1] > ahora_m]
     movidos = []
+    # Las reuniones quedan en el horario (así Jarvis sabe que está ocupado y no avisa encima)
+    for x, y in nuevas:
+        if not pdb.fila("SELECT id FROM bloques_dia WHERE fecha = ? AND tipo = 'reunion' AND hora = ?",
+                        (hoy.isoformat(), _hhmm(x))):
+            pdb.ejecutar("INSERT INTO bloques_dia (bloque_id, fecha, titulo, objetivo_id, hora, hora_plan, duracion, modo, "
+                         "clave, tipo, emoji, minima, color, origen, verificado, verificar, nota) VALUES "
+                         "(NULL, ?, 'Reunión GBA', NULL, ?, ?, ?, NULL, 'reunion', 'reunion', '📞', '', 'sistema', 'plan', "
+                         "'', NULL, '')", (hoy.isoformat(), _hhmm(x), _hhmm(x), y - x))
+    for x, y in liberadas:
+        pdb.ejecutar("DELETE FROM bloques_dia WHERE fecha = ? AND tipo = 'reunion' AND hora = ? AND estado = 'pendiente'",
+                     (hoy.isoformat(), _hhmm(x)))
 
     pendientes = pdb.filas("SELECT * FROM bloques_dia WHERE fecha = ? AND origen = 'plan' AND tipo NOT IN "
                            "('ancla', 'lista', 'trabajo', 'reunion', 'rutina', 'comida', 'hueco') "
@@ -1454,6 +1507,8 @@ async def guardar_calendario_manana():
     manana = pdb.hoy() + timedelta(days=1)
     n = await sincronizar_dia(manana)
     pdb.guardar_ajuste("revision_pendiente", None)
+    if n is not None and n < 0:
+        return f"⚠️ No pude guardar el horario de mañana en Google Calendar.\n{estado_calendario(manana)}"
     print(f"🗓️ Calendario de mañana guardado ({n} bloques)")
 
 
