@@ -209,6 +209,14 @@ async def sos() -> dict:
     cfg = _config()["sos"]
     minutos = cfg.get("bloqueo_min", 30)
     bloqueado = await asyncio.to_thread(blocker.bloquear_seccion, SECCION_SOS, _sitios(cfg.get("grupos", [])))
+    celular = ""
+    try:
+        from . import nextdns_service
+        if nextdns_service.activo():
+            await nextdns_service.aplicar("sos", nextdns_service.ESTRICTO, 180)
+            celular = "📱 En el celular quedaron bloqueados los buscadores y las distracciones por 3 horas. "
+    except Exception as e:
+        print(f"❌ SOS en el celular: {e!r}")
     for coro in (_quitar_sos_despues(minutos), _seguimiento_sos()):
         _tareas.append(asyncio.create_task(coro))
 
@@ -223,7 +231,7 @@ async def sos() -> dict:
         "4. Escríbele o llama a alguien; no tienes que contarle por qué.\n"
         "5. Haz 20 flexiones o sentadillas: el cuerpo descarga la tensión.\n\n"
         f"{racha}"
-        + (f"🔒 Activé un bloqueo extra por {minutos} minutos. " if bloqueado else "")
+        + (f"🔒 Activé un bloqueo extra por {minutos} minutos. " if bloqueado else "") + celular
         + "En 10 minutos te pregunto cómo vas.\n\n"
         f"📖 {_versiculo()}"
     )

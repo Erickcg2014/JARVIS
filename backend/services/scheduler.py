@@ -111,6 +111,11 @@ async def checkin():
     await _seguro(hacer_checkin(), "check-in")
 
 
+async def checkin_reporte():
+    from .horario_service import checkin_reporte as hacer
+    await _seguro(hacer(), "check-in de reporte")
+
+
 async def recordatorio_habitos():
     await _notify("habito", "⚡ Recuerda registrar tus hábitos del día antes de que termine.")
 
@@ -268,6 +273,8 @@ def init_scheduler():
         (pendientes_de_ayer,   CronTrigger(hour=9, minute=0)),
         (pagos_al_calendario,  CronTrigger(hour=7, minute=5)),
         (checkin,              CronTrigger(hour=14, minute=0)),
+        (checkin_reporte,      CronTrigger(hour=12, minute=30)),     # «¿cómo va el día?» si no ha escrito en ~3 h
+        (checkin_reporte,      CronTrigger(hour=17, minute=30)),
         (resumen_no_visto,     CronTrigger(day_of_week="mon", hour=12, minute=0)),
         (horas_riesgo,         CronTrigger(hour=22, minute=0)),
         (horas_riesgo,         CronTrigger(hour=5, minute=0)),

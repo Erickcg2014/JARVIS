@@ -40,10 +40,10 @@ def set_notify(fn):
     _notify = fn
 
 
-async def _avisar(mensaje: str, tipo: str = "modo"):
+async def _avisar(mensaje: str, tipo: str = "modo", botones: list | None = None):
     if _notify:
         try:
-            await _notify({"tipo": tipo, "mensaje": mensaje})
+            await _notify({"tipo": tipo, "mensaje": mensaje, "botones": botones or []})
         except Exception as e:
             print(f"⚠️ Aviso de modo falló: {e}")
 
@@ -61,6 +61,19 @@ MODOS_FABRICA = [{
     "mensaje_inicio": "Modo ajedrez: YouTube habilitado para sus videos de ajedrez; lo demás bloqueado.",
     "mensaje_fin": "Terminó su sesión de ajedrez. ¡Bien hecho, señor!",
 }]
+
+
+# data/modos.json es del señor y no se toca: sus textos de fábrica se dicen de usted al mostrarlos
+USTED = {
+    "Modo estudio activado. 25 minutos de enfoque, yo cuido las distracciones 📚":
+        "Modo estudio activado. 25 minutos de enfoque, yo cuido las distracciones 📚",
+    "Terminaste tu sesión de estudio. ¡Excelente trabajo, Erick!": "Terminó su sesión de estudio. ¡Excelente trabajo, señor!",
+    "Modo ejercicio. 45 minutos, ¡a darlo todo! 🔥": "Modo ejercicio. 45 minutos, ¡a darlo todo, señor! 🔥",
+    "¡Entreno completado! Hidrátate y estira 💧": "¡Entreno completado! Hidrátese y estire 💧",
+    "Modo descanso. Baja el ritmo, desconéctate un rato 🌙": "Modo descanso. Baje el ritmo y desconéctese un rato 🌙",
+    "Ya es hora de dormir. Mañana será un gran día. Buenas noches, Erick.":
+        "Ya es hora de dormir. Mañana será un gran día. Buenas noches, señor.",
+}
 
 
 def modos() -> list[dict]:
@@ -153,6 +166,7 @@ def estado() -> dict:
         "pomodoros_hechos": pomodoros,
         "bloqueo": bool(_activo["bloqueo"]),
         "esperando_confirmacion": _activo.get("confirmar_hasta", 0) > ahora,
+        "confirmado": _activo.get("confirmado", True),
     }
 
 
@@ -190,11 +204,11 @@ async def _correr_fases():
                 _activo["fase_anunciada"] = i
                 _guardar()
                 if fase["tipo"] == "enfoque":
-                    await _avisar(f"▶️ De vuelta al enfoque ({fase['n']}/{fase['de']}). {fase['min']} minutos, tú puedes.")
+                    await _avisar(f"▶️ De vuelta al enfoque ({fase['n']}/{fase['de']}). {fase['min']} minutos, usted puede.")
                 elif fase["tipo"] == "descanso_largo":
-                    await _avisar(f"☕ Descanso largo de {fase['min']} minutos. Levántate, estira y toma agua.")
+                    await _avisar(f"☕ Descanso largo de {fase['min']} minutos. Levántese, estire y tome agua.")
                 else:
-                    await _avisar(f"⏸️ Descanso de {fase['min']} minutos. Despega los ojos de la pantalla.")
+                    await _avisar(f"⏸️ Descanso de {fase['min']} minutos. Despegue los ojos de la pantalla.")
 
             # Avisos intermedios en modos por bloque (ejercicio, descanso)
             transcurrido_min = (time.time() - _activo["inicio"]) / 60
@@ -203,7 +217,7 @@ async def _correr_fases():
                     _activo.setdefault("avisos_dados", []).append(aviso)
                     _guardar()
                     restante = _activo["fin"] - time.time()
-                    await _avisar(f"⏱️ Llevas {aviso} minutos. Quedan {_fmt_min(restante)} 💪")
+                    await _avisar(f"⏱️ Lleva {aviso} minutos. Quedan {_fmt_min(restante)} 💪")
 
             await asyncio.sleep(min(15, max(1, fin_fase - time.time())))
     except asyncio.CancelledError:
@@ -219,7 +233,7 @@ async def _vigilar_procesos():
                 _activo["cerrados"] += nuevos
                 _guardar()
                 nombres = ", ".join(n.replace(".exe", "") for n in nuevos)
-                await _avisar(f"🚫 Cerré {nombres}. Sigue enfocado, lo estás haciendo bien.")
+                await _avisar(f"🚫 Cerré {nombres}. Siga enfocado, señor, lo está haciendo bien.")
             await asyncio.sleep(INTERVALO_PROCESOS)
     except asyncio.CancelledError:
         pass
@@ -243,9 +257,17 @@ def _cancelar_tareas():
 #  Iniciar / terminar
 # ════════════════════════════════════════════════════════════
 
+# Lo que Jarvis activa solo (por el horario o por procrastinación) no cuenta como estudio/trabajo
+# hasta que el señor confirme que está en eso.
+ORIGENES_AUTOMATICOS = {"horario", "procrastinacion"}
+
+
 async def iniciar(id_modo: str, origen: str = "pc", minutos: int | None = None,
-                  objetivo_id: int | None = None, bloque_dia_id: int | None = None) -> dict:
+                  objetivo_id: int | None = None, bloque_dia_id: int | None = None,
+                  confirmado: bool | None = None) -> dict:
     global _activo
+    if confirmado is None:
+        confirmado = origen not in ORIGENES_AUTOMATICOS
     modo = buscar_modo(id_modo)
     if not modo:
         return {"respuesta": "No conozco ese modo.", "accion": None}
@@ -268,6 +290,8 @@ async def iniciar(id_modo: str, origen: str = "pc", minutos: int | None = None,
         except Exception as e:                       # PC apagado o sin permisos: el modo sigue, sin bloqueo
             print(f"⚠️ No pude aplicar el bloqueo del modo {modo['id']}: {e!r}")
             bloqueo = {}
+    if not isinstance(bloqueo, dict):               # el puente puede devolver True/None si el PC no responde
+        bloqueo = {}
     bloqueo = {"ok": bloqueo.get("ok", False), "procesos": bloqueo.get("procesos") or []}
 
     _activo = {
@@ -277,9 +301,16 @@ async def iniciar(id_modo: str, origen: str = "pc", minutos: int | None = None,
         "no_molestar": modo.get("no_molestar", False),
         "avisos": modo.get("avisos", []), "fase_anunciada": 0, "retenidos": [],
         "objetivo_id": objetivo_id, "bloque_dia_id": bloque_dia_id,
+        "confirmado": confirmado, "confirmado_desde": inicio if confirmado else None,
     }
     _guardar()
     _lanzar_tareas()
+    if modo.get("bloqueo"):                          # el celular también (NextDNS), mientras dure el modo
+        try:
+            from . import nextdns_service
+            await nextdns_service.aplicar("modo", nextdns_service.DISTRACCIONES, int(total // 60) + 1)
+        except Exception as e:
+            print(f"⚠️ Celular: {e!r}")
     if bloqueo["procesos"]:
         await asyncio.to_thread(blocker.cerrar_procesos, bloqueo["procesos"])
 
@@ -292,7 +323,7 @@ async def iniciar(id_modo: str, origen: str = "pc", minutos: int | None = None,
         r = await music_service.reproducir(id_musica, origen)
         accion_musica = r.get("accion")
 
-    texto = modo.get("mensaje_inicio") or f"Modo {modo['nombre']} activado."
+    texto = USTED.get(modo.get("mensaje_inicio") or "", modo.get("mensaje_inicio")) or f"Modo {modo['nombre']} activado."
     if minutos:
         n = sum(1 for f in plan if f["tipo"] == "enfoque")
         detalle = f"{n} pomodoro{'s' if n != 1 else ''}, unos {_fmt_min(total)}" if n else _fmt_min(total)
@@ -303,10 +334,11 @@ async def iniciar(id_modo: str, origen: str = "pc", minutos: int | None = None,
         from . import objetivos_service
         o = objetivos_service.obtener(objetivo_id)
         if o:
-            texto += f" 🎯 El tiempo se suma a {o['nombre']}."
+            texto += (f" 🎯 El tiempo se suma a {o['nombre']}." if confirmado else
+                      f" 🎯 El tiempo se suma a {o['nombre']} cuando me confirme que está en eso.")
     if modo.get("bloqueo") and not bloqueo["ok"]:
         texto += (" ⚠️ No pude bloquear las páginas porque el backend no corre como "
-                  "administrador. Ábrelo con start-jarvis.bat.")
+                  "administrador. Ábralo con start-jarvis.bat.")
     return {"respuesta": texto, "accion": accion_musica, "modo": estado()}
 
 
@@ -323,9 +355,9 @@ async def pedir_terminar() -> dict:
     _guardar()
     restante = _fmt_min(_activo["fin"] - time.time())
     return {
-        "respuesta": (f"Te quedan {restante} de {_activo['nombre'].lower()}. "
-                      "Ya llegaste lejos, ¿seguro que quieres parar? "
-                      "Si es así, di «sí, terminar»."),
+        "respuesta": (f"Le quedan {restante} de {_activo['nombre'].lower()}. "
+                      "Ya llegó lejos, señor, ¿seguro que quiere parar? "
+                      "Si es así, diga «sí, terminar»."),
         "accion": {"tipo": "confirmar_fin"},
         "modo": estado(),
     }
@@ -352,50 +384,104 @@ async def terminar(completado: bool, silencioso: bool = False) -> dict:
     _cancelar_tareas()
     if sesion["bloqueo"]:
         await asyncio.to_thread(blocker.desbloquear_enfoque)
+        try:
+            from . import nextdns_service
+            await nextdns_service.quitar("modo")
+        except Exception as e:
+            print(f"⚠️ Celular: {e!r}")
 
     ahora = time.time()
-    enfoque_seg, t = 0, sesion["inicio"]
-    pomodoros = 0
-    for f in sesion["plan"]:
-        fin = t + f["min"] * 60
-        if f["tipo"] in ("enfoque", "bloque"):
-            enfoque_seg += max(0, min(ahora, fin) - t)
-            if f["tipo"] == "enfoque" and ahora >= fin:
-                pomodoros += 1
-        t = fin
+    enfoque_seg, pomodoros = _enfoque(sesion, sesion["inicio"], ahora)
     minutos = int(enfoque_seg // 60)
+    confirmado = sesion.get("confirmado", True)          # sesiones viejas (antes de este cambio): confirmadas
+    if confirmado and sesion.get("confirmado_desde") and sesion["confirmado_desde"] > sesion["inicio"]:
+        minutos_cuenta = int(_enfoque(sesion, sesion["confirmado_desde"], ahora)[0] // 60)
+    else:
+        minutos_cuenta = minutos
 
     _registrar_sesion({
         "modo": sesion["id"], "completado": completado,
         "inicio": datetime.fromtimestamp(sesion["inicio"]).isoformat(timespec="minutes"),
         "fin": datetime.fromtimestamp(ahora).isoformat(timespec="minutes"),
-        "minutos_enfoque": minutos, "pomodoros": pomodoros,
+        "minutos_enfoque": minutos if confirmado else 0, "pomodoros": pomodoros,
     })
 
-    # Avance automático del objetivo y del bloque del horario
+    # Avance del objetivo y del bloque del horario: solo si el señor confirmó que estaba en eso
+    botones = []
     try:
         from . import horario_service
-        avance = horario_service.registrar_fin_de_modo(sesion.get("objetivo_id"), sesion.get("bloque_dia_id"),
-                                                       minutos, completado)
+        if confirmado:
+            avance = horario_service.registrar_fin_de_modo(sesion.get("objetivo_id"), sesion.get("bloque_dia_id"),
+                                                           minutos_cuenta, completado)
+
+        else:
+            avance = horario_service.registrar_sin_confirmar(sesion.get("bloque_dia_id"), minutos)
+            bd = sesion.get("bloque_dia_id")
+            if bd and minutos >= 5:
+                avance += " ¿Sí estuvo en eso? Si fue solo una parte, dígame cuánto."
+                botones = [[{"texto": f"✅ Sí, los {minutos} min", "data": f"blq:{bd}:cuenta:{minutos}"},
+                            {"texto": "✖️ No", "data": f"blq:{bd}:nocuenta"}]]
     except Exception as e:
         print(f"⚠️ No pude registrar el avance del modo: {e}")
         avance = ""
 
     modo = buscar_modo(sesion["id"]) or {}
-    partes = [modo.get("mensaje_fin", "Modo terminado.") if completado
+    partes = [USTED.get(modo.get("mensaje_fin", ""), modo.get("mensaje_fin", "Modo terminado.")) if completado and confirmado
               else f"Modo {sesion['nombre'].lower()} terminado."]
     if minutos:
-        resumen = f"Se enfocó {_fmt_min(minutos * 60)}"
-        if pomodoros:
+        if not confirmado:
+            resumen = f"El modo estuvo activo {_fmt_min(minutos * 60)}"
+        elif minutos_cuenta != minutos:
+            resumen = f"Desde que me confirmó, se enfocó {_fmt_min(minutos_cuenta * 60)}"
+        else:
+            resumen = f"Se enfocó {_fmt_min(minutos * 60)}"
+        if pomodoros and minutos_cuenta == minutos:
             resumen += f" ({pomodoros} pomodoro{'s' if pomodoros != 1 else ''})"
         partes.append(resumen + "." + (f" {avance}" if avance else ""))
+    elif avance:
+        partes.append(avance)
     if sesion.get("retenidos"):
         partes.append("Mientras estaba concentrado:\n• " + "\n• ".join(sesion["retenidos"]))
     texto = " ".join(partes[:2]) + ("\n\n" + partes[2] if len(partes) > 2 else "")
 
-    if not silencioso and completado:
-        await _avisar(texto, tipo="notificacion")
-    return {"respuesta": texto, "accion": None, "modo": {"activo": False}}
+    callado = False
+    if not confirmado:
+        try:
+            from . import horario_service
+            callado = horario_service.en_silencio()       # no ha respondido: la pregunta espera al reporte
+        except Exception:
+            pass
+    if not silencioso and completado and not callado:
+        await _avisar(texto, tipo="notificacion", botones=botones)
+    return {"respuesta": texto, "accion": {"tipo": "botones", "botones": botones} if botones else None,
+            "modo": {"activo": False}}
+
+
+def _enfoque(sesion: dict, desde: float, hasta: float) -> tuple[float, int]:
+    """Segundos de enfoque (sin descansos) entre `desde` y `hasta`, y pomodoros completos."""
+    seg, t, pomodoros = 0.0, sesion["inicio"], 0
+    for f in sesion["plan"]:
+        fin = t + f["min"] * 60
+        if f["tipo"] in ("enfoque", "bloque"):
+            seg += max(0, min(hasta, fin) - max(t, desde))
+            if f["tipo"] == "enfoque" and hasta >= fin:
+                pomodoros += 1
+        t = fin
+    return seg, pomodoros
+
+
+def confirmar() -> dict:
+    """«Ya estoy estudiando» / botón «Ya estoy»: desde ahora el tiempo del modo cuenta."""
+    if not _activo:
+        return {"respuesta": "No hay ningún modo activo, señor.", "accion": None}
+    if _activo.get("confirmado", True):
+        return {"respuesta": f"Perfecto, señor: el tiempo de {_activo['nombre'].lower()} ya está contando.",
+                "accion": None, "modo": estado()}
+    _activo["confirmado"] = True
+    _activo["confirmado_desde"] = time.time()
+    _guardar()
+    return {"respuesta": f"✅ Anotado, señor: desde ahora cuenta su tiempo de {_activo['nombre'].lower()} "
+                         f"(quedan {_fmt_min(_activo['fin'] - time.time())}).", "accion": None, "modo": estado()}
 
 
 async def restaurar_al_iniciar():
@@ -448,13 +534,13 @@ async def filtro_desactivar() -> dict:
     r = await asyncio.to_thread(blocker.pedir_desactivar_filtro)
     textos = {
         "espera_iniciada": (f"Puedo desactivarlo, pero no al instante: empieza una espera de "
-                            f"{r.get('minutos')} minutos. Si después de ese tiempo aún lo quieres, "
-                            "pídemelo otra vez. Mientras tanto, ¿qué tal si salimos de la pantalla un rato, "
-                            "una caminata, agua o una llamada? Si te pesa, también podemos hablar. "
-                            "Puedes decir «mantén el filtro» para cancelar."),
+                            f"{r.get('minutos')} minutos. Si después de ese tiempo aún lo quiere, "
+                            "pídamelo otra vez. Mientras tanto, ¿qué tal si sale de la pantalla un rato, "
+                            "una caminata, agua o una llamada? Si le pesa, también podemos hablar. "
+                            "Puede decir «mantén el filtro» para cancelar."),
         "en_espera": (f"Aún faltan {r.get('minutos')} minutos de espera. Este impulso suele pasar; "
-                      "cambia de ambiente un momento. Di «mantén el filtro» si prefieres dejarlo."),
-        "desactivado": "Filtro desactivado. Cuando quieras volver a activarlo, solo dime «activa el filtro».",
+                      "cambie de ambiente un momento. Diga «mantén el filtro» si prefiere dejarlo."),
+        "desactivado": "Filtro desactivado. Cuando quiera volver a activarlo, solo dígame «activa el filtro».",
         "ya_desactivado": "El filtro ya está desactivado. Dime «activa el filtro» para encenderlo.",
     }
     return {"respuesta": textos[r["estado"]], "accion": None}
@@ -482,7 +568,7 @@ async def filtro_activar() -> dict:
 def filtro_estado_texto() -> dict:
     e = blocker.estado_filtro()
     if e["activo"]:
-        como = "DNS para familias en tu red" if e.get("metodo") == "dns" else f"{e['dominios']:,} sitios bloqueados"
+        como = "DNS para familias en su red" if e.get("metodo") == "dns" else f"{e['dominios']:,} sitios bloqueados"
         texto = f"🛡️ El filtro está activo ({como})."
         if "desactivar_en_min" in e:
             texto += f" Hay una solicitud para desactivarlo: faltan {e['desactivar_en_min']} min de espera."
@@ -508,6 +594,11 @@ FRASES_FILTRO_MANTENER = ["manten el filtro", "mantener el filtro", "deja el fil
                           "cancela la desactivacion", "mejor no"]
 FRASES_FILTRO_ON = ["activa el filtro", "activar el filtro", "reactiva el filtro", "enciende el filtro"]
 FRASES_FILTRO_ESTADO = ["estado del filtro", "el filtro esta activo", "como esta el filtro"]
+
+
+FRASES_YA_ESTOY = ["ya estoy estudiando", "si estoy estudiando", "estoy estudiando", "ya estoy trabajando",
+                   "si estoy trabajando", "estoy trabajando", "ya estoy en eso", "estoy en eso", "ya empece",
+                   "ya arranque", "ya estoy", "ya comence", "si estoy en eso", "confirmo"]
 
 
 def _minutos_pedidos(t: str) -> int | None:
@@ -537,6 +628,8 @@ async def manejar(texto: str, origen: str = "pc") -> dict | None:
     if any(_contiene(t, f) for f in FRASES_FILTRO_ESTADO):
         return filtro_estado_texto()
 
+    if _activo and not _activo.get("confirmado", True) and any(_contiene(t, f) for f in FRASES_YA_ESTOY):
+        return confirmar()
     if _activo and any(_contiene(t, f) for f in FRASES_CONFIRMAR):
         if _activo.get("confirmar_hasta", 0) > time.time():
             return await confirmar_terminar()
@@ -545,7 +638,7 @@ async def manejar(texto: str, origen: str = "pc") -> dict | None:
     if any(_contiene(t, f) for f in FRASES_ESTADO) and (_activo or "modo" in t):
         e = estado()
         if not e["activo"]:
-            return {"respuesta": "No tienes ningún modo activo.", "accion": None}
+            return {"respuesta": "No tiene ningún modo activo, señor.", "accion": None}
         fase = {"enfoque": "de enfoque", "descanso": "de descanso", "descanso_largo": "de descanso largo",
                 "bloque": ""}[e["fase"]]
         texto_r = f"{e['icono']} {e['nombre']}: quedan {_fmt_min(e['restante_fase_seg'])} {fase}".strip()

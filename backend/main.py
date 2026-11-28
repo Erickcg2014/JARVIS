@@ -113,6 +113,10 @@ async def startup():
     actas_service.set_notify(notify_all)         # pasos del agente de actas
     from .services import reunion_service
     reunion_service.set_notify(notify_all)       # grabación de reuniones
+    # Celular: bloqueos con NextDNS (si está configurado en el .env)
+    from .services import nextdns_service
+    nextdns_service.set_notify(notify_all)
+    asyncio.create_task(nextdns_service.vigilar())
     if ROL == "local":
         asyncio.create_task(proyectos.vigilar_tareas())   # en el servidor esto lo hace el agente
         from .services import agente_dev

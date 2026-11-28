@@ -272,16 +272,48 @@ TOOLS = [
         "name": "accion_bloque",
         "description": "Actúa sobre un bloque de HOY: empezar, corta (versión corta), posponer (15 min), "
                        "mover (a 'hora' o al siguiente hueco libre), cambiar (por el objetivo más atrasado), "
-                       "omitir (con motivo: cansancio, distraccion, tiempo, imprevisto) o hecho.",
+                       "omitir (con motivo: cansancio, distraccion, tiempo, imprevisto), hecho, o confirmar (el señor confirma "
+                       "que SÍ está en ese bloque que Jarvis activó solo: desde ahí el tiempo cuenta).",
         "input_schema": {
             "type": "object",
             "properties": {
-                "accion": {"type": "string", "enum": ["empezar", "corta", "posponer", "mover", "cambiar", "omitir", "hecho"]},
+                "accion": {"type": "string", "enum": ["empezar", "confirmar", "corta", "posponer", "mover", "cambiar", "omitir", "hecho"]},
                 "bloque": {"type": "string", "description": "Título o id del bloque de hoy; omitir = el actual o el próximo"},
                 "hora": {"type": "string", "description": "HH:MM para 'mover'"},
                 "motivo": {"type": "string", "enum": ["cansancio", "distraccion", "tiempo", "imprevisto"]},
             },
             "required": ["accion"],
+        },
+    },
+    {
+        "name": "reportar_dia",
+        "description": "Cuando el señor cuenta en un mensaje cómo le ha ido el día (qué hizo, qué no, a qué hora "
+                       "se levantó, qué está haciendo y qué sigue). Marca lo hecho/omitido en el horario, suma el "
+                       "tiempo SOLO de lo que él dice que hizo, arranca lo que hace ahora y acomoda lo que sigue. "
+                       "Llámala UNA vez con todo el reporte. Horas en HH:MM de 24 h.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "despertar": {"type": "string", "description": "HH:MM a la que se levantó, si lo dice"},
+                "hechas": {"type": "array", "description": "Lo que ya hizo o no hizo hoy", "items": {
+                    "type": "object",
+                    "properties": {
+                        "actividad": {"type": "string", "description": "Como lo dijo: 'inglés', 'DataCamp', 'gimnasio'"},
+                        "estado": {"type": "string", "enum": ["hecho", "parcial", "omitido"]},
+                        "desde": {"type": "string", "description": "HH:MM"},
+                        "hasta": {"type": "string", "description": "HH:MM"},
+                        "minutos": {"type": "integer"},
+                        "motivo": {"type": "string"},
+                    },
+                    "required": ["actividad", "estado"]}},
+                "ahora_hace": {"type": "object", "description": "Lo que está haciendo o va a hacer YA",
+                               "properties": {"actividad": {"type": "string"}, "minutos": {"type": "integer"}}},
+                "despues": {"type": "array", "description": "Lo que piensa hacer más tarde hoy", "items": {
+                    "type": "object",
+                    "properties": {"actividad": {"type": "string"}, "hora": {"type": "string", "description": "HH:MM"},
+                                   "minutos": {"type": "integer"}},
+                    "required": ["actividad"]}},
+            },
         },
     },
     {
@@ -378,7 +410,7 @@ def memoria() -> list[dict]:
 
 
 MUTANTES = {"agente_programador", "editar_horario", "crear_documento", "hacer_acta", "plan_horario", "orden_pc", "configurar_jarvis", "crear_objetivo", "editar_objetivo", "registrar_avance", "deshacer_registro", "crear_bloque",
-            "eliminar_bloque", "accion_bloque", "iniciar_modo", "crear_tarea", "recordar", "olvidar"}
+            "eliminar_bloque", "accion_bloque", "reportar_dia", "iniciar_modo", "crear_tarea", "recordar", "olvidar"}
 
 
 async def _editar_horario(args: dict, ctx: dict) -> dict:
@@ -606,6 +638,13 @@ async def ejecutar(nombre: str, args: dict, ctx: dict) -> dict:
             if r.get("accion") and r["accion"].get("tipo") == "musica":
                 ctx["accion"] = r["accion"]
             return {"resultado": r["respuesta"]}
+
+        if nombre == "reportar_dia":
+            r = await horario.reportar_dia(args.get("despertar"), args.get("hechas"), args.get("ahora_hace"),
+                                           args.get("despues"))
+            if r.get("botones"):
+                ctx["accion"] = {"tipo": "botones", "botones": r["botones"]}
+            return {"resultado": r["texto"], "lo_que_sigue_hoy": r["lo_que_sigue"]}
 
         if nombre == "iniciar_modo":
             from . import modes_service

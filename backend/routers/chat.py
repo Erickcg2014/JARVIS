@@ -19,7 +19,7 @@ from pydantic import BaseModel
 
 from ..services import (ai_service, bienestar_service, crecimiento_service, metricas, modes_service, music_service,
                         actas_service, finanzas_atajos, identidad, pc_atajos, personas_service, dichos, actividades_gba, horario_atajos, registro_rapido, reunion_service,
-                        voz_service, agente_dev, errores)
+                        voz_service, agente_dev, errores, nextdns_service)
 
 from ..services import pc_puente
 from ..services.seguridad import ROL
@@ -45,6 +45,7 @@ ATAJOS = [
     ("reunion", reunion_service.manejar),
     ("agente", agente_dev.manejar),           # «pídele al agente que…» · botones Aplicar / Descartar (en el PC)
     ("errores", errores.manejar),             # «¿qué errores hubo hoy?» · «revisa los errores»
+    ("celular", nextdns_service.manejar),     # «bloquea el celular por 2 horas» · «¿cómo está el celular?»
     ("bienestar", bienestar_service.manejar),
     ("registro", registro_rapido.manejar),
     ("pc", pc_atajos.manejar),
@@ -84,6 +85,12 @@ async def send_message(req: ChatRequest, request: Request):
         respuesta = None
         # Telegram es un canal privado: ahí siempre escribe el señor Erick (sin modo invitado en todo el mensaje)
         personas_service.marcar_canal(req.origen)
+        if not prueba and ROL != "agente":
+            try:                                   # el señor está presente: se acaba el silencio de los avisos
+                from ..services import horario_service
+                horario_service.marcar_interaccion()
+            except Exception as e:
+                print(f"⚠️ No pude marcar la interacción: {e!r}")
         invitados = personas_service.modo_invitado()
         if invitados:
             personas_service.tocar_invitados()

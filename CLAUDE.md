@@ -62,9 +62,13 @@ Instrucciones para Claude Code cuando trabaja en este proyecto. Valen en tres ca
     - `planificador.py`: horario v3. La plantilla está en `data/plantilla_horario.json`; tiene `planear`, `armar_semana`, cumplimiento y rachas.
     - `horario_edicion.py`: agregar, mover, renombrar, quitar y `cambiar_plantilla`.
     - `horario_atajos.py`: «acabo de despertarme», «comenzaré con…».
-    - `horario_service.py`: avisos, procrastinación y bloqueo.
+    - `horario_service.py`: avisos, procrastinación y bloqueo. Reglas que no se rompen:
+      - Si el señor está ocupado, solo se corre lo que empieza DURANTE la ocupación y sigue en su hora, en cadena (`_hueco_desde`). Lo pasado nunca se mueve: queda para el reporte o la verificación de la noche.
+      - Varios avisos en el mismo minuto van en un solo mensaje. Tras 2 avisos sin respuesta, silencio hasta que escriba (`marcar_interaccion` en chat y botones). Despertar, verificación y cama siempre avisan.
+      - El bloqueo automático solo si interactuó hace menos de 2 h. Check-ins de reporte a las 12:30 y 5:30 p. m. si lleva ~3 h sin escribir.
+      - Estudio y trabajo cuentan SOLO con confirmación: lo que Jarvis activa solo (origen `horario` / `procrastinacion`) no suma hasta «Ya estoy» / «ya estoy estudiando» (cuenta desde ahí) o «Sí, los N min» al final. `reportar_dia` aplica un reporte libre del día.
     - `objetivos_service.py`.
-    - `scheduler.py` (APScheduler): 8 p. m. horario de mañana, 9 p. m. cumplimiento, 10 p. m. Google Calendar, 8:40 p. m. errores.
+    - `scheduler.py` (APScheduler): 12:30 y 5:30 p. m. check-in de reporte, 8 p. m. horario de mañana, 9 p. m. cumplimiento, 10 p. m. Google Calendar, 8:40 p. m. errores.
     - `gcal.py`.
   - **Dominios:** `registro_rapido.py`, `bienestar_service.py`, `crecimiento_service.py` (lecturas bíblicas), `modes_service.py`, `blocker.py`.
   - **GBA (trabajo):**
@@ -78,6 +82,7 @@ Instrucciones para Claude Code cuando trabaja en este proyecto. Valen en tres ca
     - Los botones usan `callback_data` con prefijo (`obj:`, `blq:`, `pc:`, `chat:` …).
     - Si el texto pasa de 64 bytes, se guarda con `_cb`.
     - Los botones de las respuestas son `{"texto", "data": "chat:<mensaje>"}`.
+  - **Celular:** `nextdns_service.py` bloquea con la API de NextDNS (DNS privado del celular) según el modo, el SOS, la noche (10:00 p. m. a 6:00 a. m.), los límites diarios (2 h por red social) y la detección por registros. Nunca bloquea WhatsApp, llamadas, Spotify ni Jarvis. Usa `NEXTDNS_API_KEY` y `NEXTDNS_PERFIL` del `.env`.
   - **Agente programador:**
     - `agente_dev.py`: trabaja en un worktree aparte, lanza Claude Code y deja los botones Aplicar, Ver cambios y Descartar.
     - `errores.py`: captura las líneas con «❌» y los tracebacks, y los agrupa por firma para la revisión nocturna.

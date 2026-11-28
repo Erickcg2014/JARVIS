@@ -6,4 +6,6 @@ curl https://api.fish.audio/v1/tts \
   --output welcome.mp3
 
 
-  ssh -i "C:\Users\Erick\.ssh\oracle-jarvis\ssh-key-2026-11-26.key" ubuntu@157.137.223.144
+ssh -i "C:\Users\Erick\.ssh\oracle-jarvis\ssh-key-2026-11-26.key" ubuntu@157.137.223.144
+
+Stop-ScheduledTask -TaskName "Jarvis Agente"; Start-ScheduledTask -TaskName "Jarvis Agente"

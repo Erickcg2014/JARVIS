@@ -168,6 +168,9 @@ async def comenzar(que: str, minutos: int | None = None, crear: bool = True) -> 
         dur = minutos or (b["duracion"] if b else None)
         extra = f" ({pl.duracion_txt(dur)})" if dur else ""
         return {"respuesta": f"🧪 Arrancaría {nombre}{extra}.", "accion": None}
+    confirma = _confirmar_si_es_la_sesion(que, clave)
+    if confirma:
+        return confirma
     if not b:
         if not crear:
             return {"respuesta": "No tengo eso en el horario de hoy.", "accion": None}
@@ -184,7 +187,7 @@ async def comenzar(que: str, minutos: int | None = None, crear: bool = True) -> 
     if horario_service.es_ajedrez(b):                     # ajedrez: YouTube libre solo para ajedrez
         r = await horario_service._iniciar(b, dur, "voz")
         return {"respuesta": f"♟️ {b['titulo']} hasta las {fin}. YouTube habilitado para sus videos de ajedrez "
-                             "(lo demás sigue bloqueado). Lichess también está libre.", "accion": None}
+                             "(lo demás sigue bloqueado). Lichess también está libre." + _nota_pc(), "accion": None}
     if b.get("modo") == "estudio":                       # estudio: modo enfoque (bloquea distracciones)
         r = await horario_service._iniciar(b, dur, "voz")
         return {"respuesta": f"▶️ {b['titulo']} hasta las {fin}. Activé el modo enfoque. " + r.get("respuesta", ""),
@@ -194,7 +197,34 @@ async def comenzar(que: str, minutos: int | None = None, crear: bool = True) -> 
                          "antes de terminar.", "accion": None}
 
 
+def _confirmar_si_es_la_sesion(que: str, clave: str | None) -> dict | None:
+    """Si ya hay un modo corriendo para ese bloque, «comenzaré con …» no lo reinicia ni duplica el bloque:
+    si lo activó Jarvis solo, es la confirmación (desde ahora el tiempo cuenta); si ya contaba, se lo dice."""
+    from . import horario_service, modes_service
+    s = modes_service._activo or {}
+    if not s or not s.get("bloque_dia_id"):
+        return None
+    bs = pdb.fila("SELECT * FROM bloques_dia WHERE id = ?", (s["bloque_dia_id"],))
+    if not bs:
+        return None
+    t = norm(que)
+    if ((clave and bs["clave"] == clave) or (t and (t in norm(bs["titulo"]) or norm(bs["titulo"]) in t))
+            or (horario_service.es_ajedrez(bs) and "ajedrez" in t)):
+        return modes_service.confirmar()
+    return None
+
+
 # ── Ajedrez ───────────────────────────────────────────────────
+
+def _nota_pc() -> str:
+    """Con el PC apagado, el modo se registra igual, pero no hay nada que bloquear ni desbloquear."""
+    from .seguridad import ROL
+    if ROL == "servidor":
+        from . import pc_puente
+        if not pc_puente.en_linea():
+            return " (Su PC está apagado: queda registrado; el desbloqueo aplica cuando lo encienda.)"
+    return ""
+
 
 async def ajedrez(n: str | None = None, unidad: str | None = None) -> dict:
     """Si en el horario de hoy hay ajedrez (ahora o pronto), arranca ese bloque; si no, 1 hora de modo ajedrez."""
@@ -203,6 +233,9 @@ async def ajedrez(n: str | None = None, unidad: str | None = None) -> dict:
     if n:
         valor = 1 if n == "una" else 0.5 if n == "media" else int(n)
         minutos = int(valor * 60) if unidad and unidad.startswith("hora") else int(valor)
+    s = modes_service._activo or {}
+    if s.get("id") == "ajedrez" and not s.get("confirmado", True):
+        return modes_service.confirmar()                   # ya estaba activo por el horario: ahora cuenta
     hoy, ahora = pdb.hoy(), pdb.ahora()
     ahora_m = ahora.hour * 60 + ahora.minute
     b = next((f for f in pdb.filas("SELECT * FROM bloques_dia WHERE fecha = ? AND estado IN ('pendiente', "
@@ -214,7 +247,8 @@ async def ajedrez(n: str | None = None, unidad: str | None = None) -> dict:
     r = await modes_service.iniciar("ajedrez", "voz", minutos)
     fin = pl.h12((ahora + timedelta(minutes=minutos)).strftime("%H:%M"))
     return {"respuesta": f"♟️ Listo, señor: YouTube habilitado para ajedrez hasta las {fin} ({pl.duracion_txt(minutos)}). "
-                         "Si se va a otro video, le aviso; a la segunda, lo bloqueo.", "accion": r.get("accion")}
+                         "Si se va a otro video, le aviso; a la segunda, lo bloqueo." + _nota_pc(),
+            "accion": r.get("accion")}
 
 
 # ── Terminar una actividad · reuniones · lo que sigue ─────────
