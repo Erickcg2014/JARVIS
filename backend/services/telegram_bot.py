@@ -446,7 +446,7 @@ async def cmd_nuevaplaylist(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     try:
         r = await _api("POST", "/music/playlists", json={"nombre": nombre, "url": url})
     except httpx.HTTPStatusError as e:
-        detalle = e.response.json().get("detail", str(e)) if e.response.content else str(e)
+        detalle = (_detalle(e) or str(e))
         await _reply(update, f"❌ {detalle}"); return
     extra = (f"Leí {r['canciones']} canciones, ya puedes pedirme una en específico."
              if r.get("canciones") else
@@ -621,6 +621,14 @@ async def cmd_metricas(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     await _reply(update, r["texto"])
 
 
+def _detalle(e: httpx.HTTPStatusError) -> str:
+    """El detalle de un error del backend, aunque no venga en JSON (un 500 trae texto plano)."""
+    try:
+        return (e.response.json() or {}).get("detail", "") if e.response.content else ""
+    except Exception:
+        return f"error {e.response.status_code} en el servidor"
+
+
 async def on_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     if not await _guard(update): return
     await update.effective_chat.send_action(ChatAction.TYPING)
@@ -630,8 +638,8 @@ async def on_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     except httpx.ConnectError:
         await _reply(update, "⚠️ No pude conectarme con el backend de Jarvis.")
     except httpx.HTTPStatusError as e:
-        detalle = e.response.json().get("detail", "") if e.response.content else ""
-        await _reply(update, f"⚠️ {detalle or e}")
+        await _reply(update, f"⚠️ Tuve un error procesando su mensaje ({_detalle(e)}). Ya quedó registrado; "
+                             "inténtelo de nuevo o dígamelo por partes.")
     except Exception as e:
         log.exception("Error en chat")
         await _reply(update, f"⚠️ Ocurrió un error: {e}")

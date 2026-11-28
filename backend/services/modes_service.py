@@ -263,7 +263,12 @@ async def iniciar(id_modo: str, origen: str = "pc", minutos: int | None = None,
 
     bloqueo = {"ok": True, "procesos": []}
     if modo.get("bloqueo"):
-        bloqueo = await asyncio.to_thread(blocker.bloquear_grupos, modo["bloqueo"])
+        try:
+            bloqueo = await asyncio.to_thread(blocker.bloquear_grupos, modo["bloqueo"]) or {}
+        except Exception as e:                       # PC apagado o sin permisos: el modo sigue, sin bloqueo
+            print(f"⚠️ No pude aplicar el bloqueo del modo {modo['id']}: {e!r}")
+            bloqueo = {}
+    bloqueo = {"ok": bloqueo.get("ok", False), "procesos": bloqueo.get("procesos") or []}
 
     _activo = {
         "id": modo["id"], "nombre": modo["nombre"], "icono": modo.get("icono", "◎"),
@@ -548,9 +553,16 @@ async def manejar(texto: str, origen: str = "pc") -> dict | None:
             texto_r += f" y {_fmt_min(e['restante_total_seg'])} en total"
         return {"respuesta": texto_r + ".", "accion": None, "modo": e}
 
+    # Ajedrez lo atiende el horario («estudiaré ajedrez»: usa su bloque y deja YouTube libre)
+    if re.search(r"\bajedrez\b", t):
+        return None
     for m in modos():
-        if any(_contiene(t, norm(f)) for f in m.get("frases", [])):
-            return await iniciar(m["id"], origen, _minutos_pedidos(t), objetivo_id=_objetivo_en(t))
+        for f in m.get("frases", []):
+            f = norm(f)
+            # Solo órdenes cortas («modo estudio», «voy a estudiar 40 minutos datacamp»). En un relato largo
+            # («hoy me levanté…, voy a estudiar…, pero primero…») la frase no es una orden: lo entiende la IA.
+            if _contiene(t, f) and len(t.split()) <= len(f.split()) + 6:
+                return await iniciar(m["id"], origen, _minutos_pedidos(t), objetivo_id=_objetivo_en(t))
     return None
 
 

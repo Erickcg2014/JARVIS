@@ -202,7 +202,7 @@ LECTURAS = {("blocker", "es_admin"): ("es_admin", True),
                                                       "admin": True, "pc": "apagado"}),
             ("reunion_service", "grabando"): ("grabando", False)}
 # Valor si el PC está apagado
-POR_DEFECTO = {"bloquear_grupos": {}, "cerrar_procesos": [], "pedir_desactivar_filtro": {"estado": "en_espera",
+POR_DEFECTO = {"bloquear_grupos": {"ok": False, "sitios": 0, "procesos": []}, "cerrar_procesos": [], "pedir_desactivar_filtro": {"estado": "en_espera",
                "minutos": "?"}, "cancelar_desactivar_filtro": False, "aplicar_filtro_adulto": {"activo": False},
                "reactivar_filtro": {"activo": False}, "abrir_en_pc": False, "tecla_multimedia": False,
                "ventana_activa": ""}

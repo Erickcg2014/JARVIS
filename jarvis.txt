@@ -4,3 +4,6 @@ curl https://api.fish.audio/v1/tts \
   -H "model: s2.1-pro-free" \
   -d '{"text": "Hello! Welcome to Fish Audio."}' \
   --output welcome.mp3
+
+
+  ssh -i "C:\Users\Erick\.ssh\oracle-jarvis\ssh-key-2026-11-26.key" ubuntu@157.137.223.144
