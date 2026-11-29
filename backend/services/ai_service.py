@@ -17,7 +17,7 @@ import json
 import re
 import os
 import sys
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import httpx
@@ -91,6 +91,8 @@ accion=programar y presenta las opciones que devuelve.
 editar_horario con accion=plantilla (cambia la plantilla semanal). Si además ya lo hizo hoy, márcalo como cumplido. \
 Nunca digas que no puedes editar la plantilla o los bloques fijos.
 - Reporte del día: si en un mensaje cuenta varias cosas de su día (a qué hora se levantó, qué hizo, qué no, qué hace ahora o qué sigue), usa reportar_dia UNA sola vez con todo. No uses además registrar_avance ni accion_bloque para lo mismo (se sumaría dos veces). Responde breve: lo anotado y lo que sigue hoy, en horas de 12 h.
+- Reglas del horario (Jarvis las aplica solo; no las contradigas): nunca dos actividades a la misma hora; desde las 7:30 p. m. es descanso; fines de semana sin DataCamp ni gimnasio (el gimnasio solo el sábado de 8 a 12 si no lleva los 3 días); estudio solo el sábado en la tarde; el DOMINGO es descanso total y desconexión (no le programes estudio, inglés ni ejercicio, ni se lo sugieras); lo que no cabe en su horario ese día no va (no lo programes a otra hora ni de noche).
+- Eventos y compromisos con hora («tengo un evento de 5 a 7»): usa editar_horario con accion=evento (o eventos dentro de reportar_dia si viene en un reporte). Cancela o corre lo que había en ese rato. Si dice «el resto es descanso», usa resto_descanso=true en reportar_dia.
 - Estudio y trabajo cuentan SOLO con confirmación del señor. Nunca des por hecho algo que no dijo. Si Jarvis activó un modo solo y él dice «ya estoy estudiando / estoy en eso», usa accion_bloque con accion=confirmar. Si te dice cuánto estudió de verdad en un bloque sin confirmar, regístralo con reportar_dia.
 
 Búsqueda web (cada búsqueda tarda varios segundos):
@@ -233,6 +235,26 @@ async def conversar(mensaje: str, historial: list | None = None, canal: str = "p
         previos, canal_guardado = (historial_guardado() if usar_memoria else _normalizar(historial)), canal
     ctx = {"origen": canal, "accion": None}
 
+    # ¿Responde a «su petición excede el máximo de tokens, ¿continúo?»?
+    decision = respuesta_a_pendiente(mensaje)
+    pendiente = pdb.ajuste("ia_pendiente") if decision else None
+    if decision:
+        pdb.guardar_ajuste("ia_pendiente", None)
+    if decision == "no":
+        respuesta = "Entendido, señor, no continúo con esa respuesta. ¿Le ayudo con algo más corto?"
+        if usar_memoria:
+            guardar_turno(mensaje, respuesta, canal_guardado)
+        return {"respuesta": respuesta, "accion": None}
+    if decision == "si" and pendiente:
+        mensaje_real = pendiente["mensaje"]
+        respuesta = await _claude(mensaje_real, previos, ctx, invitados, max_tokens=int(pendiente["max_tokens"]),
+                                  sin_pregunta=True)
+        if usar_memoria:
+            guardar_turno(mensaje, respuesta, canal_guardado)
+        return {"respuesta": respuesta, "accion": ctx["accion"]}
+    if pdb.ajuste("ia_pendiente"):
+        pdb.guardar_ajuste("ia_pendiente", None)      # cambió de tema: la pregunta pendiente se descarta
+
     if PROVIDER == "claude":
         respuesta = await _claude(mensaje, previos, ctx, invitados)
     else:
@@ -311,8 +333,41 @@ def _contexto_invitados() -> str:
             f"(hora de Colombia).\n\n" + personas_service.contexto_invitados())
 
 
-async def _claude(mensaje: str, previos: list[dict], ctx: dict, invitados: bool = False) -> str:
+TOKENS_TOPE = 4000                 # lo máximo que se ofrece al confirmar una respuesta larga
+PENDIENTE_VIGENCIA_MIN = 30
+
+
+def respuesta_a_pendiente(mensaje: str) -> str | None:
+    """«sí» / «no» a la pregunta «su petición excede el máximo de tokens, ¿desea que continúe?»."""
+    p = pdb.ajuste("ia_pendiente")
+    if not p:
+        return None
+    try:
+        vigente = (pdb.ahora() - datetime.fromisoformat(p["cuando"])).total_seconds() < PENDIENTE_VIGENCIA_MIN * 60
+    except Exception:
+        vigente = False
+    if not vigente:
+        return None
+    from .music_service import norm
+    t = re.sub(r"[¿?¡!.,;]+", " ", norm(mensaje)).strip()
+    t = re.sub(r"^(?:jarvis )", "", t)
+    if re.fullmatch(r"(?:si|sii|dale|ok|okey|claro|de una|hagale|continua\w*|sigue|adelante|por favor)"
+                    r"(?: (?:si|continua\w*|sigue|dale|por favor|con la respuesta|la respuesta|jarvis))*", t):
+        return "si"
+    if re.fullmatch(r"(?:no|nop|dejalo|deja asi|no continues|cancela\w*)(?: (?:continues|gracias|jarvis))*", t):
+        return "no"
+    return None
+
+
+def _estimar_tokens(usados: int, tope: int) -> int:
+    est = max(int(usados * 2.2), tope * 2, 1200)
+    return min(TOKENS_TOPE, -(-est // 100) * 100)
+
+
+async def _claude(mensaje: str, previos: list[dict], ctx: dict, invitados: bool = False,
+                  max_tokens: int | None = None, sin_pregunta: bool = False) -> str:
     global _web_ok
+    tope = int(max_tokens or CLAUDE_MAX_TOKENS)
     from .herramientas import TOOLS, ejecutar
 
     system = [
@@ -322,11 +377,12 @@ async def _claude(mensaje: str, previos: list[dict], ctx: dict, invitados: bool 
     herramientas = [t for t in TOOLS if t["name"] in TOOLS_INVITADOS] if invitados else list(TOOLS)
     mensajes = _alternar([*previos, {"role": "user", "content": mensaje}])
     tokens = [0, 0]
+    ejecuto = False
 
     for _ in range(MAX_PASOS_HERRAMIENTAS):
         web = BUSQUEDA_WEB and _web_ok
         try:
-            resp = await _claude_llamar(max_tokens=CLAUDE_MAX_TOKENS, system=system,
+            resp = await _claude_llamar(max_tokens=tope, system=system,
                                         tools=[*herramientas, WEB_TOOL] if web else herramientas, messages=mensajes)
         except HTTPException as e:
             if not (web and e.status_code == 502 and "web" in str(e.detail).lower()):
@@ -334,7 +390,7 @@ async def _claude(mensaje: str, previos: list[dict], ctx: dict, invitados: bool 
             _web_ok = False
             print("⚠️ La búsqueda web no está habilitada en tu organización de Claude. Actívala en "
                   "platform.claude.com → Settings → Privacy (Web search) o pon BUSQUEDA_WEB=0. Sigo sin ella.")
-            resp = await _claude_llamar(max_tokens=CLAUDE_MAX_TOKENS, system=system, tools=herramientas,
+            resp = await _claude_llamar(max_tokens=tope, system=system, tools=herramientas,
                                         messages=mensajes)
         _costo(resp.usage, tokens)
         usadas = getattr(getattr(resp.usage, "server_tool_use", None), "web_search_requests", 0) or 0
@@ -347,6 +403,7 @@ async def _claude(mensaje: str, previos: list[dict], ctx: dict, invitados: bool 
         if resp.stop_reason != "tool_use":
             break
         mensajes.append({"role": "assistant", "content": resp.content})
+        ejecuto = True
         resultados = []
         for b in resp.content:
             if b.type == "tool_use":
@@ -359,19 +416,39 @@ async def _claude(mensaje: str, previos: list[dict], ctx: dict, invitados: bool 
         mensajes.append({"role": "user", "content": resultados})
 
     texto = "".join(b.text for b in resp.content if b.type == "text").strip()
-    if not texto or resp.stop_reason == "max_tokens":
-        # Se quedó sin texto (pasos agotados, búsqueda web a medias o tope de tokens): se le pide responder ya,
-        # sin herramientas y con más espacio. Antes salía un «Listo.» vacío.
-        print(f"❌ IA sin respuesta completa (stop_reason={resp.stop_reason}); reintento sin herramientas")
+    if resp.stop_reason == "max_tokens" or not texto:
+        print(f"❌ IA sin respuesta completa (stop_reason={resp.stop_reason}, salida={resp.usage.output_tokens} tokens)")
+        ya_actuo = ejecuto
+        if resp.stop_reason == "max_tokens" and not ya_actuo and not sin_pregunta:
+            # Se cortó antes de hacer nada: se pregunta al señor si continúa con más espacio (no se adivina)
+            est = _estimar_tokens(resp.usage.output_tokens, tope)
+            pdb.guardar_ajuste("ia_pendiente", {"mensaje": mensaje, "max_tokens": est,
+                                                "cuando": pdb.ahora().isoformat(timespec="seconds")})
+            ctx["accion"] = {"tipo": "botones", "botones": [[
+                {"texto": "✅ Sí, continúa", "data": "chat:sí, continúa"},
+                {"texto": "✖️ No", "data": "chat:no continúes"}]]}
+            miles = lambda n: f"{n:,}".replace(",", ".")
+            return (f"Señor, su petición excede el máximo de tokens de respuesta ({miles(tope)}; estimo unos "
+                    f"{miles(est)} tokens). ¿Desea que continúe? (sí / no)")
+        # Ya ejecutó herramientas (o ya se confirmó): se pide cerrar la respuesta con lo hecho, SIN volver a
+        # ejecutar nada (repetirlas duplicaría registros). Nunca se dice que algo se hizo si no se hizo.
         try:
-            final = await _claude_llamar(
-                max_tokens=max(1500, CLAUDE_MAX_TOKENS * 2), system=system,
-                messages=_alternar([*previos, {"role": "user", "content": mensaje + "\n\n(Responde ya, completo y "
-                                   "directo, con tu mejor estimación y los cálculos; sin usar herramientas.)"}]))
+            if resp.stop_reason == "max_tokens" and resp.content and resp.content[-1].type == "tool_use":
+                mensajes.append({"role": "assistant", "content": [b for b in resp.content if b.type == "text"]
+                                 or [{"type": "text", "text": "(me corté)"}]})
+            elif resp.content:
+                mensajes.append({"role": "assistant", "content": resp.content})
+            mensajes.append({"role": "user", "content": "(Responde ya, breve, SOLO con lo que de verdad quedó hecho "
+                             "según los resultados de las herramientas. Si algo no se alcanzó a hacer, dilo claro.)"})
+            final = await _claude_llamar(max_tokens=max(1500, tope * 2), system=system, tools=herramientas,
+                                         tool_choice={"type": "none"}, messages=_alternar(mensajes))
             _costo(final.usage, tokens)
             texto = "".join(b.text for b in final.content if b.type == "text").strip() or texto
         except Exception as e:
-            print(f"❌ Reintento de la IA falló: {e!r}")
+            print(f"❌ Cierre de la respuesta falló: {e!r}")
+        if not texto:
+            texto = ("Señor, no alcancé a terminar la respuesta y no quiero decirle que hice algo que no hice. "
+                     "¿Me lo repite en partes más cortas?")
     return re.sub(r"\s{3,}", "\n\n", texto) or "Señor, no alcancé a armar la respuesta. ¿Me lo repite, por favor?"
 
 

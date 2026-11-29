@@ -95,6 +95,8 @@ async def send_message(req: ChatRequest, request: Request):
         if invitados:
             personas_service.tocar_invitados()
         candidatos = [(n, m) for n, m in ATAJOS if not (invitados and n not in PUBLICOS_CON_INVITADOS)]
+        if ai_service.respuesta_a_pendiente(req.mensaje):
+            candidatos = []                        # «sí, continúa» / «no» a una respuesta larga: va directo a la IA
         i = 0
         while i < len(candidatos):
             nombre, manejador = candidatos[i]
@@ -124,6 +126,8 @@ async def send_message(req: ChatRequest, request: Request):
             metricas.marcar_ruta("ia")
             respuesta = await ai_service.conversar(req.mensaje, req.historial, req.origen,
                                                    req.usar_memoria, invitados=bool(invitados))
+        if isinstance(respuesta.get("respuesta"), str):        # «7:30 p. m..» → «7:30 p. m.»
+            respuesta["respuesta"] = _re.sub(r"(\bm)\.\.", r"\1.", respuesta["respuesta"])
         respuesta = _separar_voz(respuesta)
         # La voz arranca ya en el servidor (los 2 primeros trozos), mientras la respuesta viaja al navegador.
         # Telegram no habla: ahí no se gasta voz.

@@ -38,7 +38,10 @@ TOOLS = [
                        "Acciones:\n"
                        "- ver: lista del día (id, hora, título)\n"
                        "- agregar: actividad extraordinaria (fecha, hora HH:MM 24 h, minutos, titulo). Lo flexible que "
-                       "choque se reacomoda solo\n"
+                       "choque se reacomoda solo; encima de algo fijo (misa, almuerzo, evento) NO se pone: te devuelve "
+                       "otra hora para proponerle\n"
+                       "- evento: «tengo un evento / compromiso / cita de X a Y» (fecha, hora inicio, hora_fin, titulo). "
+                       "Queda fijo y CANCELA o corre lo que había en ese rato. Dos eventos no se cruzan\n"
                        "- mover: (id, hora y opcionalmente fecha) · renombrar: (id, titulo) · quitar: (id)\n"
                        "- quitar_trabajo: (fecha, parte = manana | tarde | todo) cuando dice que no tiene trabajo esa "
                        "parte del día; Jarvis rellena el espacio\n"
@@ -53,7 +56,8 @@ TOOLS = [
                        "Responde al señor con las horas en formato 12 h (3:00 p. m.).",
         "input_schema": {"type": "object", "properties": {
             "accion": {"type": "string", "enum": ["ver", "agregar", "mover", "renombrar", "quitar", "quitar_trabajo",
-                                                  "sin_trabajo", "programar", "plantilla"]},
+                                                  "sin_trabajo", "programar", "plantilla", "evento"]},
+            "hora_fin": {"type": "string", "description": "HH:MM en 24 h (acción evento)"},
             "dia": {"type": "integer", "description": "0 lunes … 6 domingo (acción plantilla)"},
             "dias": {"type": "array", "items": {"type": "integer"}, "description": "nuevos días (acción plantilla)"},
             "nuevo_titulo": {"type": "string"},
@@ -308,6 +312,14 @@ TOOLS = [
                     "required": ["actividad", "estado"]}},
                 "ahora_hace": {"type": "object", "description": "Lo que está haciendo o va a hacer YA",
                                "properties": {"actividad": {"type": "string"}, "minutos": {"type": "integer"}}},
+                "eventos": {"type": "array", "description": "Eventos o compromisos de hoy con hora (iglesia, cita, "
+                            "reunión familiar): quedan fijos y cancelan lo que había en ese rato", "items": {
+                    "type": "object",
+                    "properties": {"titulo": {"type": "string"}, "desde": {"type": "string", "description": "HH:MM"},
+                                   "hasta": {"type": "string", "description": "HH:MM"}},
+                    "required": ["titulo", "desde"]}},
+                "resto_descanso": {"type": "boolean", "description": "true si dice que el resto del día es descanso: "
+                                   "se quita lo que queda (menos lo fijo)"},
                 "despues": {"type": "array", "description": "Lo que piensa hacer más tarde hoy", "items": {
                     "type": "object",
                     "properties": {"actividad": {"type": "string"}, "hora": {"type": "string", "description": "HH:MM"},
@@ -422,6 +434,16 @@ async def _editar_horario(args: dict, ctx: dict) -> dict:
         return {"resultado": {"fecha": fecha.isoformat(), "bloques": ed.ver(fecha)}}
     if acc == "agregar":
         r = ed.agregar(fecha, args["hora"], int(args.get("minutos") or 60), args.get("titulo") or "Actividad")
+    elif acc == "evento":
+        from . import horario_reglas as rg
+        if not args.get("hora"):
+            return {"error": "falta la hora de inicio del evento"}
+        ini = ed.pl._m(args["hora"])
+        fin = ed.pl._m(args["hora_fin"]) if args.get("hora_fin") else ini + int(args.get("minutos") or 60)
+        if fin <= ini:
+            return {"error": "la hora de fin debe ser después del inicio"}
+        fecha_ev = _date.fromisoformat(args["fecha"]) if args.get("fecha") else _pdb.hoy()
+        r = rg.insertar_evento(fecha_ev, ini, fin, args.get("titulo") or "Evento")
     elif acc == "mover":
         r = ed.mover(int(args["id"]), _date.fromisoformat(args["fecha"]) if args.get("fecha") else None, args["hora"])
     elif acc == "renombrar":
@@ -641,7 +663,7 @@ async def ejecutar(nombre: str, args: dict, ctx: dict) -> dict:
 
         if nombre == "reportar_dia":
             r = await horario.reportar_dia(args.get("despertar"), args.get("hechas"), args.get("ahora_hace"),
-                                           args.get("despues"))
+                                           args.get("despues"), args.get("eventos"), bool(args.get("resto_descanso")))
             if r.get("botones"):
                 ctx["accion"] = {"tipo": "botones", "botones": r["botones"]}
             return {"resultado": r["texto"], "lo_que_sigue_hoy": r["lo_que_sigue"]}

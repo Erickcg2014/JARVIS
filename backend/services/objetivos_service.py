@@ -27,7 +27,7 @@ SEMILLA = [
     ("Trotar",                     "veces",  2,  "0123456", "ejercicio", ["trotar", "trote", "correr", "fui a trotar", "sali a correr"]),
     ("DataCamp",                   "horas",  5,  "0123456", "estudio",   ["datacamp", "data camp", "curso de datos"]),
     ("Gimnasio",                   "veces",  3,  "0123456", "ejercicio", ["gimnasio", "gym", "pesas", "fui al gym"]),
-    ("Inglés",                     "diario", 60, "0123456", "estudio",   ["ingles", "english", "estudie ingles"]),
+    ("Inglés",                     "diario", 60, "012345",  "estudio",   ["ingles", "english", "estudie ingles"]),
     ("Trabajo",                    "horas",  20, "01234",   "trabajo",   ["trabajo", "trabaje", "proyecto", "programar"]),
     ("Misa",                       "veces",  2,  "0123456", "fe",        ["misa", "iglesia", "eucaristia"]),
     ("Lavar la losa",              "veces",  4,  "0123456", "hogar",     ["losa", "loza", "lavar la losa", "platos"]),
@@ -55,6 +55,10 @@ def _a_dict(o: dict) -> dict:
 
 def sembrar():
     if pdb.fila("SELECT id FROM objetivos LIMIT 1"):
+        # El domingo es descanso total: el inglés de ese día ya no cuenta (una sola vez, si sigue de lun a dom)
+        if not pdb.ajuste("ingles_sin_domingo"):
+            pdb.ejecutar("UPDATE objetivos SET dias = '0,1,2,3,4,5' WHERE nombre = 'Inglés' AND dias = '0,1,2,3,4,5,6'")
+            pdb.guardar_ajuste("ingles_sin_domingo", True)
         return
     for nombre, tipo, meta, dias, cat, frases in SEMILLA:
         crear(nombre, tipo, meta, [int(d) for d in dias], cat, frases)

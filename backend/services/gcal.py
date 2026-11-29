@@ -211,16 +211,46 @@ def _cuerpo(bd: dict) -> dict:
     return cuerpo
 
 
+def _ya_no_existe(s, cid: str, evento_id: str) -> bool:
+    try:
+        return s.events().get(calendarId=cid, eventId=evento_id).execute().get("status") == "cancelled"
+    except Exception as e:
+        estado = getattr(getattr(e, "resp", None), "status", None)
+        return str(estado) in ("404", "410")
+
+
+def _eventos_del_bloque(s, cid: str, bd_id: int) -> list[dict]:
+    try:
+        r = s.events().list(calendarId=cid, privateExtendedProperty=f"jarvis_bd={bd_id}", showDeleted=False,
+                            maxResults=10).execute()
+        return [e for e in r.get("items", []) if e.get("status") != "cancelled"]
+    except Exception:
+        return []
+
+
 def guardar_evento(bd: dict) -> str | None:
-    """Crea o actualiza el evento de un bloque. Devuelve el id del evento."""
+    """Crea o actualiza el evento de un bloque. Devuelve el id del evento.
+    Nunca deja dos eventos para el mismo bloque: si hay copias (p. ej. por un fallo de red), deja una."""
     s, cid = _servicio(), calendario_jarvis()
+    cuerpo = _cuerpo(bd)
     if bd.get("evento_id"):
         try:
-            s.events().patch(calendarId=cid, eventId=bd["evento_id"], body=_cuerpo(bd)).execute()
+            s.events().patch(calendarId=cid, eventId=bd["evento_id"], body=cuerpo).execute()
+            for e in _eventos_del_bloque(s, cid, bd["id"]):      # limpia duplicados viejos
+                if e["id"] != bd["evento_id"]:
+                    borrar_evento(e["id"])
             return bd["evento_id"]
         except Exception:
-            pass                                # lo borraron a mano: se crea de nuevo
-    return s.events().insert(calendarId=cid, body=_cuerpo(bd)).execute()["id"]
+            if not _ya_no_existe(s, cid, bd["evento_id"]):
+                raise                           # fallo de red: se reintenta luego, sin crear una copia
+    previos = _eventos_del_bloque(s, cid, bd["id"])
+    if previos:
+        eid = previos[0]["id"]
+        s.events().patch(calendarId=cid, eventId=eid, body=cuerpo).execute()
+        for e in previos[1:]:
+            borrar_evento(e["id"])
+        return eid
+    return s.events().insert(calendarId=cid, body=cuerpo).execute()["id"]
 
 
 def borrar_evento(evento_id: str):

@@ -49,6 +49,7 @@ Instrucciones para Claude Code cuando trabaja en este proyecto. Valen en tres ca
 - `services/`: la lógica.
   - **Conversación:**
     - `ai_service.py`: Claude Haiku con herramientas, memoria (`conversacion`, `memoria`), personalidad (`PERSONALIDAD`) y búsqueda web.
+      Si una respuesta se corta por `CLAUDE_MAX_TOKENS` antes de actuar, pregunta «¿desea que continúe?» (estimado) y sigue solo con el «sí» (`ia_pendiente`). Si ya ejecutó herramientas, cierra sin repetirlas y nunca dice que hizo lo que no hizo.
     - `herramientas.py`: las herramientas de Claude (`TOOLS` y `ejecutar`). Las que cambian algo van en `MUTANTES`, porque se simulan en modo prueba.
     - `identidad.py`: «preséntate».
     - `personas_service.py`: familia e invitados. El **modo invitado** nunca revela datos ni actividades del señor.
@@ -62,6 +63,10 @@ Instrucciones para Claude Code cuando trabaja en este proyecto. Valen en tres ca
     - `planificador.py`: horario v3. La plantilla está en `data/plantilla_horario.json`; tiene `planear`, `armar_semana`, cumplimiento y rachas.
     - `horario_edicion.py`: agregar, mover, renombrar, quitar y `cambiar_plantilla`.
     - `horario_atajos.py`: «acabo de despertarme», «comenzaré con…».
+    - `horario_reglas.py`: las reglas que el horario nunca rompe. Todo cambio de hora pasa por aquí (`colocar`, `despejar`, `insertar_evento`) y `ordenar_dia` corre cada minuto y antes de guardar el calendario de mañana:
+      - Nunca dos bloques a la vez: gana el de más prioridad; el otro va a un hueco DENTRO de su ventana o ese día no va (incumplido; justificado si lo canceló un evento). Nunca se encima ni se amontona.
+      - Ventanas en `planificador.ventanas_para`: desde las 7:30 p. m. descanso; fines de semana sin DataCamp; gimnasio solo el sábado de 8 a 12 si no lleva 3 días; ayudar a mamá de 10:00 a 12:30; aseo general el sábado de 8:00 a 1:00 p. m.; estudio solo el sábado en la tarde; el domingo es descanso total (sin estudio, inglés ni ejercicio; el inglés no cuenta ese día). Pasado el plazo → incumplido.
+      - Encima de algo fijo (ancla, reunión, evento, comida) no se agrega nada: se propone otra hora. Un evento sí cancela lo que había.
     - `horario_service.py`: avisos, procrastinación y bloqueo. Reglas que no se rompen:
       - Si el señor está ocupado, solo se corre lo que empieza DURANTE la ocupación y sigue en su hora, en cadena (`_hueco_desde`). Lo pasado nunca se mueve: queda para el reporte o la verificación de la noche.
       - Varios avisos en el mismo minuto van en un solo mensaje. Tras 2 avisos sin respuesta, silencio hasta que escriba (`marcar_interaccion` en chat y botones). Despertar, verificación y cama siempre avisan.

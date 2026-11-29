@@ -32,6 +32,7 @@ ALIAS = {
                  "ayudarle a mi mama", "cocinar con mi mama"],
     "biblia": ["biblia", "oracion", "lectura biblica", "orar"],
     "loza": ["loza", "losa", "platos"],
+    "aseo_general": ["aseo general", "limpieza general", "aseo de la casa", "aseo grande"],
     "aseo_sencillo": ["aseo", "limpiar", "limpieza"],
     "ducha": ["ducha", "banarme", "banar"],
     "desayuno": ["desayuno", "desayunar"],
@@ -77,60 +78,34 @@ def _choques(fecha: date, ini: int, fin: int, excluir: int | None = None) -> lis
 
 
 def _resolver_choques(fecha: date, ini: int, fin: int, nuevo_id: int) -> tuple[list[str], list[str], list[int]]:
-    """Lo flexible se reacomoda, los huecos desaparecen, el trabajo se recorta; lo fijo solo se avisa."""
-    movidos, avisos, cambiados = [], [], []
-    borrar = []
-    for f in _choques(fecha, ini, fin, excluir=nuevo_id):
-        a, b = _ocupa(f)
-        if f["tipo"] == "hueco":
-            pdb.ejecutar("DELETE FROM bloques_dia WHERE id = ?", (f["id"],))
-            if f.get("evento_id"):
-                borrar.append(f["evento_id"])
-            continue
-        if f["clave"] == "trabajo":
-            if ini <= a and fin >= b:                                   # lo cubre entero
-                pdb.ejecutar("UPDATE bloques_dia SET estado = 'reemplazado' WHERE id = ?", (f["id"],))
-                if f.get("evento_id"):
-                    borrar.append(f["evento_id"])
-            elif ini <= a:                                              # recorta el inicio
-                pdb.ejecutar("UPDATE bloques_dia SET hora = ?, duracion = ? WHERE id = ?",
-                             (pl._hhmm(fin), b - fin, f["id"]))
-                cambiados.append(f["id"])
-            elif fin >= b:                                              # recorta el final
-                pdb.ejecutar("UPDATE bloques_dia SET duracion = ? WHERE id = ?", (ini - a, f["id"]))
-                cambiados.append(f["id"])
-            else:                                                       # queda en medio: se parte en dos
-                pdb.ejecutar("UPDATE bloques_dia SET duracion = ? WHERE id = ?", (ini - a, f["id"]))
-                nid = pdb.ejecutar(
-                    "INSERT INTO bloques_dia (bloque_id, fecha, titulo, objetivo_id, hora, hora_plan, duracion, modo, "
-                    "clave, tipo, emoji, color, origen, verificado, verificar, fijo) "
-                    "SELECT NULL, fecha, titulo, objetivo_id, ?, ?, ?, modo, clave, tipo, emoji, color, origen, '', "
-                    "NULL, fijo FROM bloques_dia WHERE id = ?", (pl._hhmm(fin), pl._hhmm(fin), b - fin, f["id"]))
-                cambiados += [f["id"], nid]
-            movidos.append(f"💼 El bloque de trabajo se ajustó alrededor de {pl.h12(ini)}–{pl.h12(fin)}")
-            continue
-        if f["tipo"] in NO_MOVIBLES:
-            avisos.append(f"{f['emoji']} {f['titulo']} ({pl.h12(f['hora'])}) se cruza; esa no la muevo")
-            continue
-        prop = pl.proponer(f["clave"], f["duracion"], fecha, excluir=f["id"])
-        destino = prop["hoy"] or prop["otro_dia"]
-        if destino:
-            d, t = destino
-            pdb.ejecutar("UPDATE bloques_dia SET fecha = ?, hora = ?, hora_plan = ?, avisos = 0, preaviso = 0, "
-                         "fijo = 1, estado = 'pendiente' WHERE id = ?", (d.isoformat(), pl._hhmm(t), pl._hhmm(t), f["id"]))
-            cuando = "" if d == fecha else f" del {pl.DIAS_NOMBRE[d.weekday()]}"
-            movidos.append(f"{f['emoji']} {f['titulo']} → {pl.h12(t)}{cuando}")
-            cambiados.append(f["id"])
-        else:
-            avisos.append(f"{f['emoji']} {f['titulo']} no cupo en otro lado esta semana")
-    _sync(cambiados, borrar)
-    return movidos, avisos, cambiados
+    """Deja libre [ini, fin) para el bloque nuevo (horario_reglas): lo flexible se corre dentro de su ventana o
+    ese día no va, los huecos desaparecen y el trabajo se recorta. Nunca quedan dos cosas a la misma hora."""
+    from . import horario_reglas as rg
+    c = rg.Cambios()
+    titulo = (pdb.fila("SELECT titulo FROM bloques_dia WHERE id = ?", (nuevo_id,)) or {}).get("titulo", "otra actividad")
+    rg.despejar(fecha, ini, fin, nuevo_id, f"se cruzó con {titulo}", False, c)
+    rg.ordenar_dia(fecha, c)
+    c.sync()
+    return list(dict.fromkeys(c.textos)), [], c.ids
+
+
+def _choque_que_no_se_mueve(fecha: date, ini: int, fin: int, excluir: int | None, minutos: int) -> str | None:
+    """Encima de algo fijo (misa, almuerzo, reunión, evento…) no se programa: se propone otra hora."""
+    from . import horario_reglas as rg
+    f = rg.choque_fijo(fecha, ini, fin, excluir)
+    if not f:
+        return None
+    alt = rg.primer_libre(fecha, minutos, ini)
+    i, z = rg.intervalo(f)
+    texto = f"⚠️ A esa hora está {f.get('emoji') or ''} {f['titulo']} ({pl.h12(i)}–{pl.h12(z)}) y no se puede encimar."
+    return texto + (f" El primer espacio libre es a las {pl.h12(alt)}. ¿Lo pongo ahí?" if alt is not None
+                    else " Ese día ya no queda espacio antes de las 7:30 p. m.")
 
 
 def _respuesta(base: str, movidos: list[str], avisos: list[str]) -> str:
     movidos = list(dict.fromkeys(movidos))
     if movidos:
-        base += "\nReacomodé: " + " · ".join(movidos)
+        base += "\n" + "\n".join(movidos)
     if avisos:
         base += "\n⚠️ " + " · ".join(avisos)
     return base
@@ -147,9 +122,17 @@ def ver(fecha: date) -> list[dict]:
 
 
 def agregar(fecha: date, hora: str, minutos: int, titulo: str, clave: str | None = None,
-            reemplaza: int | None = None) -> dict:
+            reemplaza: int | None = None, forzar: bool = False) -> dict:
+    """forzar=True: el señor ya lo está haciendo (comenzar): se pone aunque se cruce con algo fijo."""
     clave = clave or clave_de(titulo) or "extra"
     a = _actividad(clave)
+    if not forzar:
+        previo_id = (pdb.fila("SELECT id FROM bloques_dia WHERE fecha = ? AND clave = ? AND estado IN ('pendiente', "
+                              "'reprogramado') AND ? NOT IN ('extra', 'trabajo')", (fecha.isoformat(), clave, clave))
+                     or {}).get("id")
+        aviso = _choque_que_no_se_mueve(fecha, pl._m(hora), pl._m(hora) + minutos, reemplaza or previo_id, minutos)
+        if aviso:
+            return {"id": None, "texto": aviso}
     if reemplaza:
         r = pdb.fila("SELECT * FROM bloques_dia WHERE id = ?", (reemplaza,))
         if r:
@@ -183,6 +166,9 @@ def mover(bid: int, fecha: date | None, hora: str) -> dict:
     if not f:
         return {"texto": "No encontré esa actividad."}
     fecha = fecha or date.fromisoformat(f["fecha"])
+    aviso = _choque_que_no_se_mueve(fecha, pl._m(hora), pl._m(hora) + f["duracion"], bid, f["duracion"])
+    if aviso:
+        return {"texto": aviso}
     pdb.ejecutar("UPDATE bloques_dia SET fecha = ?, hora = ?, hora_plan = ?, fijo = 1, avisos = 0, preaviso = 0, "
                  "estado = 'pendiente' WHERE id = ?", (fecha.isoformat(), hora, hora, bid))
     movidos, avisos, _ = _resolver_choques(fecha, pl._m(hora), pl._m(hora) + f["duracion"], bid)

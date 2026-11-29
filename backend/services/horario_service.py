@@ -21,7 +21,7 @@ from . import objetivos_service as obj
 
 AVISO_RESCATE_MIN = 10          # minutos de gracia antes del plan B
 POSPONER_MIN = 15
-ULTIMA_HORA = "22:00"           # no reprogramar después de esta hora
+ULTIMA_HORA = "19:30"           # desde las 7:30 p. m. es descanso: no se reprograma nada después
 
 MODO_POR_CATEGORIA = {"estudio": "estudio", "crecimiento": "estudio", "trabajo": "trabajo",
                       "ejercicio": "ejercicio"}
@@ -257,52 +257,28 @@ def ocupado_hasta(bloques: list[dict], ahora: datetime) -> tuple[int | None, int
     return fin, quien
 
 
-def _hueco_desde(fecha: date, desde: int, duracion: int, excluir: int, libre_en: int) -> int | None:
-    """Primer hueco de `duracion` min desde el minuto `desde` (de 5 en 5) que no choque con lo que ya está
-    planeado DESPUÉS de que el señor quede libre. Lo que empezaba antes de `libre_en` también se está
-    corriendo (o ya pasó), así que no cuenta como ocupado. Nada después de las 10 p. m."""
-    limite = _m(ULTIMA_HORA)
-    ocupados = []
-    for x in bloques_de(fecha):
-        if x["id"] == excluir or x["estado"] in ("hecho", "omitido", "reemplazado", "parcial") \
-                or x.get("tipo") in ("lista", "hueco") or x.get("clave") in ESPECIALES:
-            continue
-        a = _m(x.get("inicio_real") or x["hora"]) if x["estado"] == "iniciado" else _m(x["hora"])
-        if a < libre_en and x["estado"] != "iniciado":
-            continue
-        ocupados.append((a, a + int(x["duracion"])))
-    t = desde + (5 - desde % 5) % 5
-    while t + duracion <= limite:
-        choque = next((z for a, z in ocupados if a < t + duracion and t < z), None)
-        if choque is None:
-            return t
-        t = choque + (5 - choque % 5) % 5
-    return None
-
-
 def _correr(b: dict, desde: int) -> bool:
-    """Un bloque que debía empezar mientras el señor estaba ocupado arranca cuando quede libre, en cadena:
-    si se corren varios, uno detrás del otro (no todos a la misma hora). El trabajo conserva su fin.
-    Devuelve False si hoy ya no cabe (queda pendiente para el reporte o la verificación de la noche)."""
-    from . import horario_edicion as ed
-    ini, dur = _m(b["hora"]), int(b["duracion"])
+    """Un bloque que debía empezar mientras el señor estaba ocupado arranca cuando quede libre, en cadena y
+    dentro de su ventana (horario_reglas). El trabajo conserva su fin. Si ya no cabe en su horario, ese día
+    no va (nunca se encima ni se amontona)."""
+    from . import horario_reglas as rg
+    c = rg.Cambios()
     if b.get("clave") == "trabajo":
+        ini, dur = _m(b["hora"]), int(b["duracion"])
         dur = ini + dur - desde
         if dur < 20:
             _actualizar(b["id"], estado="reemplazado", motivo="cruzado con reunión u otra actividad")
             return True
-        nueva = desde
+        _actualizar(b["id"], hora=f"{desde // 60:02d}:{desde % 60:02d}", duracion=dur, avisos=0, preaviso=1,
+                    estado="reprogramado")
+        c.ids.append(b["id"])
+        ok = True
     else:
-        nueva = _hueco_desde(pdb.hoy(), desde, dur, b["id"], desde)
-        if nueva is None:
-            return False
-    _actualizar(b["id"], hora=f"{nueva // 60:02d}:{nueva % 60:02d}", duracion=dur, avisos=0, preaviso=1,
-                estado="reprogramado")
-    try:
-        ed._sync([b["id"]])
-    except Exception:
-        pass
-    return True
+        ok = rg.colocar(b, pdb.hoy(), desde, "estaba ocupado y ya no cupo en su horario", c)
+        if ok:
+            _actualizar(b["id"], preaviso=1)
+    c.sync()
+    return ok
 
 
 # ── Interacción del señor y modo silencioso ─────────────────
@@ -388,6 +364,11 @@ async def revisar():
     modo_activo = modes_service.estado()
 
     await _ofrecer_grabar_reunion(ahora)
+    try:                                            # nunca dos bloques a la vez; plazos vencidos → incumplido
+        from . import horario_reglas
+        horario_reglas.ordenar_dia(ahora.date())
+    except Exception as e:
+        print(f"⚠️ No pude ordenar el horario: {e!r}")
     bloques = bloques_de(ahora.date())
     if modo_activo.get("activo"):
         if await _cortar_modo_si_toca(bloques, ahora, modo_activo):
@@ -673,21 +654,12 @@ async def _aviso_especial(b: dict, ahora: datetime, inicio: datetime):
 # ════════════════════════════════════════════════════════════
 
 def _siguiente_hueco(fecha: date, duracion: int, excluir: int) -> str | None:
-    ahora = pdb.ahora()
-    t = (ahora + timedelta(minutes=15)).replace(second=0, microsecond=0)
-    if 0 < t.minute <= 30:                       # redondea hacia arriba a :30 o :00
-        t = t.replace(minute=30)
-    elif t.minute > 30:
-        t = (t + timedelta(hours=1)).replace(minute=0)
-    limite = _dt(fecha, ULTIMA_HORA)
-    ocupados = [(_dt(fecha, b["hora"]), _dt(fecha, b["hora"]) + timedelta(minutes=b["duracion"]))
-                for b in bloques_de(fecha) if b["id"] != excluir and b["estado"] not in ("omitido", "reemplazado", "hecho")]
-    while t + timedelta(minutes=duracion) <= limite:
-        fin = t + timedelta(minutes=duracion)
-        if all(fin <= a or t >= z for a, z in ocupados):
-            return _hhmm(t)
-        t += timedelta(minutes=30)
-    return None
+    """Primer espacio libre desde dentro de 15 min, sin encimar nada y antes de las 7:30 p. m."""
+    from . import horario_reglas as rg
+    b = obtener_dia(excluir) if excluir and excluir > 0 else None
+    desde = pdb.ahora().hour * 60 + pdb.ahora().minute + 15
+    t = rg.hueco(b, fecha, desde) if b else rg.primer_libre(fecha, duracion, desde)
+    return _hhmm_m(t) if t is not None else None
 
 
 async def _iniciar(b: dict, minutos: int, origen: str, objetivo_id: int | None = None) -> dict:
@@ -763,20 +735,51 @@ async def accion(bd_id: int, accion_: str, origen: str = "telegram", hora: str |
         return r
 
     if accion_ == "posponer":
-        nueva = _hhmm(pdb.ahora() + timedelta(minutes=POSPONER_MIN))
-        _actualizar(bd_id, estado="pospuesto", hora=nueva, avisos=0, posposiciones=b["posposiciones"] + 1)
+        from . import horario_reglas as rg
+        ahora_m = pdb.ahora().hour * 60 + pdb.ahora().minute
+        t = rg.hueco(b, pdb.hoy(), ahora_m + POSPONER_MIN)
+        if t is None:
+            c = rg.Cambios()
+            rg.cancelar(b, "no quedó espacio en su horario", False, c)
+            c.sync()
+            return {"respuesta": f"Señor, ya no queda espacio para {b['titulo'].lower()} dentro de su horario de hoy "
+                                 "(sin encimar nada y antes de las 7:30 p. m.). Queda como incumplido.",
+                    "accion": None}
+        nueva = _hhmm_m(t)
+        c = rg.Cambios()
+        rg.limpiar_huecos(pdb.hoy(), t, t + int(b["duracion"]), c, bd_id)
+        c.sync()
+        _actualizar(bd_id, estado="pospuesto", hora=nueva, avisos=0, preaviso=1,
+                    posposiciones=b["posposiciones"] + 1)
+        if b.get("evento_id"):
+            from . import planificador
+            asyncio.create_task(planificador.sincronizar_eventos([bd_id]))
         texto = f"⏰ Listo, le recuerdo a las {_h12(nueva)}."
         if b["posposiciones"] + 1 >= 2:
             texto += " Ojo: ya lo pospuso dos veces. ¿Y si a las " + _h12(nueva) + " hace solo la versión corta?"
         return {"respuesta": texto, "accion": None}
 
     if accion_ == "mover":
-        nueva = hora or _siguiente_hueco(pdb.hoy(), b["duracion"], bd_id)
-        if not nueva:
-            return {"respuesta": "Hoy ya no queda un hueco libre antes de las 10 pm. ¿Lo hacemos versión corta "
-                                 "ahora u omitimos?", "accion": None}
+        from . import horario_reglas as rg
+        if hora:                                    # hora que pidió el señor: se respeta sin encimar nada fijo
+            from . import horario_edicion as ed
+            r = ed.mover(bd_id, pdb.hoy(), hora)
+            if not r["texto"].startswith("⚠️"):
+                _actualizar(bd_id, estado="reprogramado")
+            return {"respuesta": r["texto"], "accion": None}
+        ahora_m = pdb.ahora().hour * 60 + pdb.ahora().minute
+        t = rg.hueco(b, pdb.hoy(), ahora_m + 15)
+        if t is None:
+            return {"respuesta": f"Hoy ya no queda espacio para {b['titulo'].lower()} dentro de su horario (antes de "
+                                 "las 7:30 p. m. y sin encimar nada). ¿Hacemos la versión corta ahora u omitimos?",
+                    "accion": {"tipo": "botones", "botones": [[_b("⚡ Versión corta ya", bd_id, "corta"),
+                                                               _b("✖️ Omitir", bd_id, "omitir")]]}}
+        nueva = _hhmm_m(t)
+        c = rg.Cambios()
+        rg.limpiar_huecos(pdb.hoy(), t, t + int(b["duracion"]), c, bd_id)
+        c.sync()
         _actualizar(bd_id, estado="reprogramado", hora=nueva, avisos=0, preaviso=0,
-                    posposiciones=b["posposiciones"] + (0 if hora else 1))
+                    posposiciones=b["posposiciones"] + 1)
         if b.get("evento_id"):
             from . import planificador
             asyncio.create_task(planificador.sincronizar_eventos([bd_id]))
@@ -833,7 +836,8 @@ def _sumar(objetivo_id: int | None, minutos: int) -> str:
     if not cant:
         return ""
     r = obj.registrar(objetivo_id, cant, origen="modo")
-    return f"Sumé {minutos} min a {o['nombre']} ({r['progreso']['texto']})."
+    que = "1 vez" if o["tipo"] == "veces" else f"{minutos} min"
+    return f"Sumé {que} a {o['nombre']} ({r['progreso']['texto']})."
 
 
 def registrar_sin_confirmar(bloque_dia_id: int | None, minutos: int) -> str:
@@ -886,10 +890,11 @@ def _buscar_bloque(fecha: date, actividad: str, usados: set, cerca: str | None =
     clave, t = ed.clave_de(actividad), norm(actividad)
     cands = [b for b in bloques_de(fecha) if b["id"] not in usados and b.get("tipo") not in ("lista", "hueco")
              and b["estado"] != "reemplazado"]
-    if clave:
+    por_titulo = [b for b in cands if len(t) >= 3 and (norm(b["titulo"]) in t or t in norm(b["titulo"]))]
+    if clave and any(b.get("clave") == clave for b in cands):
         cands = [b for b in cands if b.get("clave") == clave]
     else:
-        cands = [b for b in cands if len(t) >= 3 and (norm(b["titulo"]) in t or t in norm(b["titulo"]))]
+        cands = por_titulo
     if not cands:
         return None
     ref = _m(cerca) if cerca else pdb.ahora().hour * 60 + pdb.ahora().minute
@@ -909,7 +914,8 @@ def _objetivo_de(actividad: str) -> int | None:
 
 
 async def reportar_dia(despertar: str | None = None, hechas: list | None = None, ahora_hace: dict | None = None,
-                       despues: list | None = None) -> dict:
+                       despues: list | None = None, eventos: list | None = None,
+                       resto_descanso: bool = False) -> dict:
     """Aplica un reporte libre del señor: marca lo hecho/omitido (y SOLO eso suma tiempo: él lo confirmó),
     arranca lo que está haciendo ahora, acomoda lo que sigue y pregunta por lo que no mencionó."""
     from . import horario_atajos, horario_edicion as ed
@@ -977,6 +983,20 @@ async def reportar_dia(despertar: str | None = None, hechas: list | None = None,
         if b:
             usados.add(b["id"])
 
+    from . import horario_reglas as rg
+    ahora_m = ahora.hour * 60 + ahora.minute
+
+    # Eventos («voy a un evento de la iglesia de 5 a 7»): fijos, cancelan lo que había en ese rato
+    for ev in eventos or []:
+        desde, hasta = _hora_ok(ev.get("desde")), _hora_ok(ev.get("hasta"))
+        if not desde:
+            continue
+        fin = _m(hasta) if hasta and _m(hasta) > _m(desde) else _m(desde) + int(ev.get("minutos") or 60)
+        r = rg.insertar_evento(hoy, _m(desde), fin, cap((ev.get("titulo") or "Evento").strip()))
+        if r.get("id"):
+            usados.add(r["id"])
+        lineas.append(r["texto"])
+
     for it in despues or []:
         actividad = (it.get("actividad") or "").strip()
         if not actividad:
@@ -985,39 +1005,53 @@ async def reportar_dia(despertar: str | None = None, hechas: list | None = None,
         b = _buscar_bloque(hoy, actividad, usados - omitidos, hora)
         if b and b["estado"] in ("pendiente", "reprogramado", "pospuesto", "omitido", "parcial"):
             usados.add(b["id"])
-            if hora and hora != b["hora"]:
-                r = ed.mover(b["id"], hoy, hora)
-                lineas.append(r["texto"])
-            elif b["estado"] in ("omitido", "parcial"):
-                r = ed.mover(b["id"], hoy, hora or _siguiente_hueco(hoy, b["duracion"], b["id"]) or b["hora"])
-                lineas.append(r["texto"])
+            if not hora and b["estado"] in ("omitido", "parcial"):
+                t = rg.hueco(b, hoy, ahora_m)
+                hora = _hhmm_m(t) if t is not None else None
+                if not hora:
+                    lineas.append(f"⚠️ {b['titulo']}: ya no cabe hoy en su horario (sin encimar nada, antes de las "
+                                  "7:30 p. m.).")
+                    continue
+            if hora and (hora != b["hora"] or b["estado"] in ("omitido", "parcial")):
+                lineas.append(ed.mover(b["id"], hoy, hora)["texto"])
             else:
                 lineas.append(f"👍 {b['titulo']} sigue a las {_h12(b['hora'])}.")
         else:
-            hora = hora or _siguiente_hueco(hoy, minutos or 60, -1)
             if not hora:
-                lineas.append(f"⚠️ {actividad}: ya no cabe hoy antes de las 10 p. m.")
+                t = rg.primer_libre(hoy, minutos or 60, ahora_m)
+                hora = _hhmm_m(t) if t is not None else None
+            if not hora:
+                lineas.append(f"⚠️ {actividad}: ya no cabe hoy en su horario (antes de las 7:30 p. m.).")
                 continue
             r = ed.agregar(hoy, hora, minutos or 60, cap(actividad))
-            usados.add(r["id"])
+            if r.get("id"):
+                usados.add(r["id"])
             lineas.append(r["texto"])
 
-    # Lo que no mencionó: no se asume nada. Se pregunta y se ofrece hueco.
-    from . import planificador as pl
+    if resto_descanso:
+        quitados = []
+        c = rg.Cambios()
+        for b in rg.activos(hoy):
+            i_, _f = rg.intervalo(b)
+            if (i_ >= ahora_m and b["id"] not in usados and b["estado"] != "iniciado" and not rg.es_fijo(b)
+                    and rg.prioridad(b, hoy) < 80):
+                rg.cancelar(b, "el resto del día es descanso", True, c)
+                quitados.append(b["titulo"])
+        c.sync()
+        lineas.append("😌 El resto del día es descanso" + (f": quité {', '.join(quitados)}." if quitados else "."))
+
+    rg.ordenar_dia(hoy)
+
+    # Lo que no mencionó: no se asume nada. Se pregunta y se ofrece hueco (dentro de su ventana).
     faltan = [b for b in _sin_reportar(ahora) + _pendientes_de_confirmar(hoy) if b["id"] not in usados]
     if faltan:
         lineas.append("\n❓ No me contó de: " + ", ".join(f"{b['titulo']} ({_h12(b['hora'])})" for b in faltan[:6])
                       + ". No lo doy por hecho; si lo hizo, dígame y lo sumo.")
         for b in faltan[:3]:
-            try:
-                prop = pl.proponer(b.get("clave") or "extra", int(b["duracion"]), hoy, b["id"])
-            except Exception:
-                prop = {"hoy": None}
-            fila = [_b(f"✖️ {b['titulo'][:18]}: no", b["id"], "omitir")]
-            if prop.get("hoy"):
-                t = prop["hoy"][1]
-                fila.insert(0, _b(f"🔄 {b['titulo'][:16]} a las {_h12(_hhmm_m(t))}", b["id"],
-                                  f"mover:{_hhmm_m(t).replace(':', '')}"))
+            fila = [_b(f"✅ {b['titulo'][:18]}: sí", b["id"], "hecho"), _b("✖️ No", b["id"], "omitir:tiempo")]
+            t = None if resto_descanso else rg.hueco(b, hoy, ahora_m)
+            if t is not None:
+                fila.insert(1, _b(f"🔄 A las {_h12(_hhmm_m(t))}", b["id"], f"mover:{_hhmm_m(t).replace(':', '')}"))
             botones.append(fila)
     restante = [b for b in _visibles(bloques_de(hoy)) if b["estado"] in ("pendiente", "reprogramado", "pospuesto",
                                                                           "iniciado")
@@ -1058,7 +1092,10 @@ def _pendientes_de_confirmar(fecha: date) -> list[dict]:
 def _sin_reportar(ahora: datetime) -> list[dict]:
     """Bloques con alerta cuya hora ya pasó y siguen pendientes (nadie dijo si se hicieron)."""
     return [b for b in bloques_de(ahora.date())
-            if b["estado"] in ("pendiente", "pospuesto", "reprogramado") and (b.get("clave") or "") in CON_ALERTA
+            if (b["estado"] in ("pendiente", "pospuesto", "reprogramado")
+                or (b["estado"] == "omitido" and (b.get("motivo") or "").startswith("incumplido: pasó")
+                    and not b.get("verificado")))
+            and (b.get("clave") or "") in CON_ALERTA
             and _dt(ahora.date(), b["hora"]) + timedelta(minutes=int(b["duracion"])) <= ahora]
 
 

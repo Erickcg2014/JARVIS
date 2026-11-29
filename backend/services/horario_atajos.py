@@ -109,9 +109,11 @@ async def reprogramar_desde_ahora() -> dict:
                          (pl._hhmm(nt), f["id"]))
             lineas.append((nt, f"{pl.h12(nt)} {f['emoji']} {f['titulo']} (reacomodado)"))
             cambiados.append(f["id"])
-        else:
-            pdb.ejecutar("UPDATE bloques_dia SET estado = 'pospuesto', hora = ? WHERE id = ?",
-                         (pl._hhmm(fin_rutina), f["id"]))
+        else:                                    # no cabe hoy en su ventana: no se encima (antes quedaban
+            from . import horario_reglas as rg       # todos «pospuestos» a la misma hora)
+            c = rg.Cambios()
+            rg.cancelar(f, "no cupo al reprogramar el día", False, c)
+            c.sync()
             propuestas.append((f, prop))
     ed._sync(cambiados)
     texto = "🔄 Listo, día reprogramado desde ahora:\n" + "\n".join(x for _, x in sorted(lineas))
@@ -177,7 +179,7 @@ async def comenzar(que: str, minutos: int | None = None, crear: bool = True) -> 
         a = ed._actividad(clave)
         dur = minutos or (int(pl._valor(a["duracion"], hoy, pl.tipo_dia(hoy))) if a.get("duracion") else 45)
         nombre = (a.get("titulo") or que.strip().capitalize()).replace("{tema}", pl.tema_aprendizaje())
-        r = ed.agregar(hoy, ahora.strftime("%H:%M"), dur, nombre, clave)
+        r = ed.agregar(hoy, ahora.strftime("%H:%M"), dur, nombre, clave, forzar=True)   # ya lo está haciendo
         b = pdb.fila("SELECT * FROM bloques_dia WHERE id = ?", (r["id"],))
     dur = minutos or b["duracion"]
     pdb.ejecutar("UPDATE bloques_dia SET estado = 'iniciado', inicio_real = ?, hora_real = ?, verificado = "
@@ -195,6 +197,21 @@ async def comenzar(que: str, minutos: int | None = None, crear: bool = True) -> 
     asyncio.get_running_loop().create_task(_avisar_al_terminar(b["id"], dur))
     return {"respuesta": f"▶️ {b['titulo']} en marcha hasta las {fin} ({pl.duracion_txt(dur)}). Le aviso 5 minutos "
                          "antes de terminar.", "accion": None}
+
+
+def _hora_evento(h: str, mi: str | None, p: str | None) -> int | None:
+    """«5» sin a. m./p. m. → 5:00 p. m. (de 1 a 7 se entiende tarde); «9» → 9:00 a. m."""
+    h_, m_ = int(h), int(mi or 0)
+    if h_ > 23 or m_ > 59:
+        return None
+    p = (p or "").replace(" ", "")
+    if p == "pm" and h_ < 12:
+        h_ += 12
+    elif p == "am" and h_ == 12:
+        h_ = 0
+    elif not p and 1 <= h_ <= 7:
+        h_ += 12
+    return h_ * 60 + m_
 
 
 def _confirmar_si_es_la_sesion(que: str, clave: str | None) -> dict | None:
@@ -286,6 +303,15 @@ def _traer_a_ahora(f: dict, ahora_m: int) -> dict:
             return {**f, "estado": "reemplazado"}
     else:
         dur = f["duracion"]
+        # Sin encimar lo que viene: el primer hueco desde ahora dentro de su ventana; si no hay, hoy no va
+        from . import horario_reglas as rg
+        hueco = rg.hueco(f, pdb.hoy(), t)
+        if hueco is None:
+            c = rg.Cambios()
+            rg.cancelar(f, "ya no cupo en su horario", False, c)
+            c.sync()
+            return {**f, "estado": "omitido"}
+        t = hueco
     # avisos = 1: sin el «¿arrancamos?» repetido; la alerta de los 10 min cuenta desde ahora
     pdb.ejecutar("UPDATE bloques_dia SET hora = ?, duracion = ?, avisos = 1, preaviso = 1, estado = 'reprogramado' "
                  "WHERE id = ?", (pl._hhmm(t), dur, f["id"]))
@@ -297,7 +323,7 @@ def _texto_siguiente(hoy, ahora_m: int, excluir: int | None = None) -> str:
     sig = _siguiente(hoy, ahora_m, excluir)
     if sig:
         sig = _traer_a_ahora(sig, ahora_m)
-        if sig.get("estado") == "reemplazado":
+        if sig.get("estado") in ("reemplazado", "omitido"):
             sig = _siguiente(hoy, ahora_m, sig["id"])
     if not sig:
         return "No queda nada más en el horario de hoy."
@@ -441,6 +467,24 @@ async def manejar(texto: str, origen: str = "pc") -> dict | None:
             pdb.guardar_ajuste("ajedrez_palabras", lista)
         return {"respuesta": f"♟️ Listo: los videos con «{m.group('p')}» en el título cuentan como ajedrez.",
                 "accion": None}
+
+    # «Tengo un evento de 5 a 7» · «tengo una cita de 3:30 a 4:30 pm» → fijo, despeja ese rato
+    m = re.fullmatch(r"(?:jarvis )?(?:hoy )?(?:tengo|voy a ir a|voy a) (?:un |una )?(?P<que>evento|compromiso|cita|"
+                     r"reunion|misa|actividad|celebracion|cumpleanos|grupo|retiro)(?P<de> [a-z ]{2,40}?)? "
+                     r"(?:de|desde) (?:las |la )?(?P<h1>\d{1,2})(?::(?P<m1>\d{2}))? ?(?P<p1>am|pm|a m|p m)? "
+                     r"(?:a|hasta) (?:las |la )?(?P<h2>\d{1,2})(?::(?P<m2>\d{2}))? ?(?P<p2>am|pm|a m|p m)?"
+                     r"(?: (?:hoy|de hoy|esta tarde|esta noche))?", t)
+    if m:
+        a_, z_ = _hora_evento(m.group("h1"), m.group("m1"), m.group("p1") or m.group("p2")), \
+            _hora_evento(m.group("h2"), m.group("m2"), m.group("p2") or m.group("p1"))
+        if a_ is not None and z_ is not None and z_ <= a_ and z_ + 720 > a_:
+            z_ += 720                                    # «de 11 a 1» → 11 a. m. a 1 p. m.
+        if a_ is not None and z_ is not None and z_ > a_:
+            if prueba:
+                return simulado(f"Agendaría el evento de {pl.h12(a_)} a {pl.h12(z_)}")
+            from . import horario_reglas as rg
+            titulo = (m.group("que") + (m.group("de") or "")).strip().capitalize()
+            return {"respuesta": rg.insertar_evento(pdb.hoy(), a_, z_, titulo)["texto"], "accion": None}
 
     # Respuesta a «¿Reprogramo el día desde ahora?» (hasta 60 min después de preguntarla)
     pregunta = pdb.ajuste("pregunta_reprogramar")

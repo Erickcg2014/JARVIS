@@ -361,7 +361,7 @@ def _hueco(ocupado, ventanas, duracion, preferida=None, desde_min=0, reuniones=N
     """Primer inicio libre. Las reuniones llevan un colchón de 10 min antes y después; los bloques propios no."""
     bloqueado = list(ocupado) + [(x - COLCHON, y + COLCHON) for x, y in (reuniones or [])]
     candidatos = []
-    if preferida is not None:
+    if preferida is not None and any(_m(a) <= preferida and preferida + duracion <= _m(b) for a, b in ventanas):
         candidatos.append(preferida)
     for a, b in ventanas:
         t = _m(a)
@@ -378,7 +378,7 @@ HUECO_ESTUDIO_MIN = 60          # hueco ≥ 60 min fuera del trabajo → espacio
 HUECO_DESCANSO_MIN = 30         # 30–59 min → descanso (o estudio corto)
 ESTUDIO_EXTRA_MAX = 120         # máximo de estudio «extra» (huecos) por día
 VACACIONES_EXTRA = {"datacamp": 2, "versatil": 2}
-FIN_DEL_DIA = "20:00"           # a las 8 p. m. empieza la noche (revisión, cumplimiento, cama)
+FIN_DEL_DIA = "19:30"           # desde las 7:30 p. m. es descanso (luego revisión, cumplimiento, cama)
 
 
 def _hechos_antes(clave: str, desde: date) -> int:
@@ -480,8 +480,10 @@ def planear(desde: date, hasta: date, ocupado_trabajo: dict | None = None) -> li
         for a in P["actividades"]:
             if a["tipo"] in ("ancla", "lista") and a["clave"] != "despertar" and d.weekday() in a.get("dias", []) \
                     and aplica(a, d):
-                if a["clave"] == "aseo_general" and td != "sabado":
-                    continue
+                if a["clave"] == "aseo_general":
+                    continue                       # va abajo: flexible dentro de su ventana
+                if a["clave"] == "aseo_sencillo" and ventanas_para("aseo_general", d):
+                    continue                       # ese día toca el aseo general
                 if a["tipo"] == "lista":
                     poner(a, d, 0, 0)
                 else:
@@ -496,6 +498,13 @@ def planear(desde: date, hasta: date, ocupado_trabajo: dict | None = None) -> li
             poner(acts["almuerzo_comer"], d, ini, dur_alm)
         if aplica(acts["loza"], d):
             poner(acts["loza"], d, ini + dur_alm, int(acts["loza"]["duracion"]))
+        # Aseo general: sábado de 8:00 a. m. a 1:00 p. m. (y el miércoles si no trabaja), apenas termine la rutina
+        ag = acts.get("aseo_general")
+        if ag and aplica(ag, d) and (v := ventanas_para("aseo_general", d)):
+            dur = int(_valor(ag["duracion"], d, td))
+            t = _hueco(ocupado[d], v, dur, max(_m(v[0][0]), fin_manana[d]), fin_manana[d])
+            if t is not None:
+                poner(ag, d, t, dur)
 
     def semanal(a: dict, ventanas_de, preferida_de=None):
         """Reparte una actividad semanal en sus días preferidos (y de respaldo) sin pasarse de la meta."""
@@ -526,25 +535,20 @@ def planear(desde: date, hasta: date, ocupado_trabajo: dict | None = None) -> li
 
     # 2) Ayudar a mamá con el almuerzo: la hora y media antes de almorzar (reemplaza trabajo esa mañana)
     a = acts["almuerzo"]
-    semanal(a, lambda d: [[_hhmm(almuerzo_ini[d] - a["duracion"]), _hhmm(almuerzo_ini[d])]],
-            lambda d: almuerzo_ini[d] - a["duracion"])
+    semanal(a, lambda d: ventanas_para("almuerzo", d),
+            lambda d: min(_m("12:30"), almuerzo_ini[d]) - int(a["duracion"]))
 
     # 3) Gimnasio temprano (vacaciones, día libre o si el señor lo aceptó en la revisión de la noche)
     g = acts["gimnasio"]
 
     def gym_ventanas(d):
-        td = tipos[d]
-        if td in ("vacaciones", "libre") or pdb.ajuste(f"gym_manana:{d.isoformat()}"):
-            return [["08:00", "12:00"], ["16:15", "19:00"]]
-        if _es_finde(td):
-            return [["09:00", "12:00"], ["15:00", "18:00"]]
-        return [[g.get("hora", "16:15"), "19:00"]]
+        return ventanas_para("gimnasio", d)
 
     def gym_pref(d):
         td = tipos[d]
-        if td in ("vacaciones", "libre") or pdb.ajuste(f"gym_manana:{d.isoformat()}"):
+        if td != "laboral" or pdb.ajuste(f"gym_manana:{d.isoformat()}"):
             return max(_m("08:00"), fin_manana[d])
-        return None if _es_finde(td) else _m(g.get("hora", "16:15"))
+        return _m(g.get("hora", "16:15"))
 
     # 4) Bloques de trabajo: la jornada menos lo personal y menos las reuniones (un bloque nunca empieza ni
     #    sigue durante una reunión: termina cuando ella empieza y el siguiente arranca cuando ella termina)
@@ -586,16 +590,8 @@ def planear(desde: date, hasta: date, ocupado_trabajo: dict | None = None) -> li
     # 5) Semanales fuera del trabajo
     semanal(g, gym_ventanas, gym_pref)
 
-    def estudio_ventanas(d):
-        td = tipos[d]
-        if td == "laboral":
-            return [[_hhmm(fin_trabajo(d) + 15), FIN_DEL_DIA]]          # 15 min para cambiar de chip
-        if _es_finde(td):
-            return [["09:00", "12:30"], ["14:00", "19:30"]]
-        return [["08:00", "12:30"], ["14:00", "19:30"]]
-
     for clave in ("datacamp", "versatil"):
-        semanal(acts[clave], estudio_ventanas)
+        semanal(acts[clave], lambda d, c=clave: ventanas_para(c, d))
 
     # 6) Inglés: en la mañana después de la Biblia; si no alcanza, después del trabajo
     ing = acts["ingles"]
@@ -611,11 +607,9 @@ def planear(desde: date, hasta: date, ocupado_trabajo: dict | None = None) -> li
             if libre and libre[0][1] - libre[0][0] >= 20:
                 t, dur_real = libre[0][0], min(dur, libre[0][1] - libre[0][0])
             if t is None:
-                t = hueco(d, [[_hhmm(fin_trabajo(d) + 15), FIN_DEL_DIA]], dur, None, fin_manana[d])
-        else:
-            t = hueco(d, [[_hhmm(fin_manana[d]), "13:00"], ["14:00", FIN_DEL_DIA]], dur, fin_manana[d], fin_manana[d])
-        if t is None:
-            t = hueco(d, [[_hhmm(fin_manana[d]), "21:00"]], dur, None, fin_manana[d])
+                t = hueco(d, ventanas_para("ingles", d)[-1:], dur, None, fin_manana[d])
+        else:                                       # fin de semana: en la tarde · día libre: mañana o tarde
+            t = hueco(d, ventanas_para("ingles", d), dur, None, fin_manana[d])
         if t is not None:
             poner(ing, d, t, dur_real)
 
@@ -627,13 +621,18 @@ def planear(desde: date, hasta: date, ocupado_trabajo: dict | None = None) -> li
                             fin_manana[d], _m(FIN_DEL_DIA)):
             largo = y - x
             umbral = 120 if td in ("sabado", "domingo", "festivo", "descanso") else HUECO_ESTUDIO_MIN
-            if largo >= umbral and extra < ESTUDIO_EXTRA_MAX:
+            finde = _es_finde(td)
+            if (largo >= umbral and extra < ESTUDIO_EXTRA_MAX and td != "domingo"
+                    and (not finde or x >= _m("14:00"))):
                 dur = min(largo - 10, 90, ESTUDIO_EXTRA_MAX - extra)
-                poner({"clave": "hueco_estudio", "titulo": f"Espacio libre: estudio (DataCamp o {tema}) o descanso",
+                titulo_h = (f"Tiempo libre: descanso o algo de {tema}" if finde
+                            else f"Espacio libre: estudio (DataCamp o {tema}) o descanso")
+                poner({"clave": "hueco_estudio", "titulo": titulo_h,
                        "emoji": "📚", "tipo": "hueco", "color": "crecimiento"}, d, x, dur, verificar=None)
                 extra += dur
             elif largo >= HUECO_DESCANSO_MIN:
-                poner({"clave": "hueco_descanso", "titulo": "Descanso", "emoji": "☕", "tipo": "hueco",
+                poner({"clave": "hueco_descanso", "emoji": "☕", "tipo": "hueco",
+                       "titulo": "Descanso y desconexión" if td == "domingo" else "Descanso",
                        "color": "salud"}, d, x, min(largo, 60), verificar=None)
 
     return sorted(plan, key=lambda p: (p["fecha"] or "9999", p["hora"] if p.get("hora") else "99:99"))
@@ -679,12 +678,20 @@ def guardar(plan: list[dict], desde: date, hasta: date) -> dict:
     return {"nuevos": nuevos, "faltantes": faltantes, "eventos_borrar": eventos_borrar}
 
 
+import threading as _threading
+_LOCK_CALENDARIO = _threading.Lock()
+
+
 async def sincronizar_eventos(ids: list[int] | None = None, borrar: list[str] | None = None):
     """Escribe en Google Calendar los bloques indicados (en segundo plano)."""
     from . import gcal
 
     def _hacer() -> int:
-        n = 0
+        with _LOCK_CALENDARIO:              # una escritura a la vez: dos a la vez creaban eventos duplicados
+            return _escribir()
+
+    def _escribir() -> int:
+        n, errores = 0, []
         for e in borrar or []:
             try:
                 gcal.borrar_evento(e)
@@ -694,9 +701,15 @@ async def sincronizar_eventos(ids: list[int] | None = None, borrar: list[str] | 
             bd = pdb.fila("SELECT * FROM bloques_dia WHERE id = ?", (bid,))
             if not bd or not _sincronizable(bd):
                 continue
-            eid = gcal.guardar_evento(bd)             # si falla, se registra abajo (una vez)
+            try:
+                eid = gcal.guardar_evento(bd)
+            except Exception as e:                    # uno que falle no frena los demás
+                errores.append(e)
+                continue
             pdb.ejecutar("UPDATE bloques_dia SET evento_id = ? WHERE id = ?", (eid, bid))
             n += 1
+        if errores and not n:
+            raise errores[0]                          # se registra abajo (una vez)
         return n
     try:
         n = await asyncio.to_thread(_hacer)
@@ -745,6 +758,8 @@ async def sincronizar_hoy() -> str:
 
 
 def _sincronizable(bd: dict) -> bool:
+    if bd.get("estado") in ("omitido", "reemplazado") and not bd.get("verificado"):
+        return False                     # lo cancelado no se escribe (no quedan eventos «fantasma» encimados)
     return bd.get("tipo") not in ("lista", "reunion") and bd.get("clave") not in ("hueco_descanso", "revision",
                                                                                    "verificacion", "plan_semanal")
 
@@ -887,23 +902,79 @@ def _almuerzo_de(d: date) -> int:
     return _m(f["hora"]) if f else _m("13:00")
 
 
+DESCANSO = "19:30"               # desde las 7:30 p. m. es descanso, todos los días (sin estudio, ejercicio ni oficio)
+META_GIMNASIO = 3                # días de gimnasio a la semana
+
+
+def gimnasio_en_semana(d: date) -> int:
+    """Días de gimnasio cumplidos esta semana ANTES de `d` (bloques hechos o registros del objetivo)."""
+    lunes = lunes_de(d)
+    if d <= lunes:
+        return 0
+    bloques = {f["fecha"] for f in pdb.filas(
+        "SELECT fecha FROM bloques_dia WHERE clave = 'gimnasio' AND fecha >= ? AND fecha < ? AND estado IN "
+        "('hecho', 'parcial')", (lunes.isoformat(), d.isoformat()))}
+    oid = _objetivo_id("Gimnasio")
+    if oid:
+        bloques |= {f["fecha"] for f in pdb.filas(
+            "SELECT DISTINCT fecha FROM registros WHERE objetivo_id = ? AND fecha >= ? AND fecha < ?",
+            (oid, lunes.isoformat(), d.isoformat()))}
+    return len(bloques)
+
+
 def ventanas_para(clave: str, d: date) -> list[list[str]]:
+    """Dónde PUEDE ir cada actividad ese día. Lista vacía = ese día no va. Pasado el plazo, no se posterga:
+    queda incumplida. Nada de esto pasa de las 7:30 p. m. (descanso).
+      · Sábado: descanso, casa y eventos. Sin DataCamp. Estudio (inglés, aprendizaje) solo en la tarde.
+      · Domingo: descanso total y desconexión. Nada de estudio ni ejercicio.
+      · Gimnasio: entre semana después del trabajo; sábado de 8 a 12 solo si no lleva los 3 días; domingo no.
+      · Ayudar a mamá con el almuerzo: de 10:00 a. m. a 12:30 p. m. (entre semana está trabajando: no va).
+      · Aseo general: sábado de 8:00 a. m. a 1:00 p. m. (y el miércoles si no trabaja)."""
     td = tipo_dia(d)
     cfg = plantilla().get("trabajo") or PLANTILLA["trabajo"]
-    fin_t = _m(cfg["fin"].get(str(d.weekday()), "16:00")) if td == "laboral" else None
-    if clave == "almuerzo":
-        a = _almuerzo_de(d)
-        return [[_hhmm(a - 90), _hhmm(a)]]
+    laboral = td == "laboral"
+    fin_t = _m(cfg["fin"].get(str(d.weekday()), "16:00")) if laboral else None
+    tarde_laboral = [_hhmm(fin_t + 15), DESCANSO] if laboral else None
+    libre = [["08:00", "12:30"], ["14:00", DESCANSO]]               # vacaciones, día libre
+    finde = _es_finde(td)
+    if clave == "almuerzo":                                         # ayudar a mamá
+        return [] if laboral else [["10:00", "12:30"]]
+    if clave == "aseo_general":
+        if td == "sabado" or (d.weekday() == 2 and not laboral):
+            return [["08:00", "13:00"]]
+        return []
     if clave == "gimnasio":
+        if laboral:
+            return ([["08:00", "12:00"]] if pdb.ajuste(f"gym_manana:{d.isoformat()}") else []) + [["16:15", DESCANSO]]
         if td in ("vacaciones", "libre"):
-            return [["08:00", "12:00"], ["16:15", "19:00"]]
-        return [["09:00", "12:00"], ["15:00", "18:00"]] if _es_finde(td) else [["16:15", "19:00"]]
+            return [["08:00", "12:00"], ["14:00", DESCANSO]]
+        if td in ("sabado", "festivo") and gimnasio_en_semana(d) < META_GIMNASIO:
+            return [["08:00", "12:00"]]
+        return []                                                   # domingo, descanso o meta cumplida
+    if clave == "datacamp":
+        if finde:
+            return []
+        return [tarde_laboral] if laboral else libre
+    if clave in ("ingles", "versatil", "hueco_estudio"):
+        if td == "domingo":
+            return []                                               # domingo: descanso total, sin estudio
+        if finde:
+            return [["14:00", DESCANSO]]
+        if laboral:
+            v = [tarde_laboral]
+            if clave == "ingles":                                   # o en la mañana, antes de entrar a trabajar
+                v.insert(0, [_hhmm(_hora_despertar(d, td)), cfg["inicio"]])
+            return v
+        return libre
     if clave == "cicla_trote":
         w = _hora_despertar(d, td)
-        return [[_hhmm(w), _hhmm(w + 120)], ["16:00", "19:00"]]
-    if fin_t is not None:                                  # día laboral: fuera de la jornada
-        return [[_hhmm(fin_t + 15), FIN_DEL_DIA]]
-    return [["08:00", "12:30"], ["14:00", FIN_DEL_DIA]]
+        return [[_hhmm(w), _hhmm(w + 120)], ["16:00", DESCANSO]]
+    if clave == "loza":
+        a = _almuerzo_de(d)
+        return [[_hhmm(a), DESCANSO]]
+    if laboral:                                                     # cualquier otra: fuera de la jornada
+        return [tarde_laboral]
+    return libre
 
 
 def _ocupado_dia(d: date, excluir: int | None = None, con_huecos: bool = False) -> list[tuple[int, int]]:
@@ -1505,6 +1576,11 @@ async def revision_nocturna() -> dict:
 async def guardar_calendario_manana():
     """10 p. m.: guarda en Google Calendar el horario de mañana (con los cambios que haya pedido)."""
     manana = pdb.hoy() + timedelta(days=1)
+    try:                                         # antes de escribirlo: sin cruces y cada cosa en su ventana
+        from . import horario_reglas
+        horario_reglas.ordenar_dia(manana)
+    except Exception as e:
+        print(f"⚠️ No pude ordenar el horario de mañana: {e!r}")
     n = await sincronizar_dia(manana)
     pdb.guardar_ajuste("revision_pendiente", None)
     if n is not None and n < 0:
@@ -1541,12 +1617,22 @@ NOMBRE_CUMPLIMIENTO = {"trabajo": "Laboral", "gimnasio": "Ejercicio (gimnasio)",
                        "familia": "Tiempo en familia"}
 
 
+REGLAS_HORARIO = 3               # súbalo cuando cambien las reglas de ventanas: rehace la semana al arrancar
+
+
 async def preparar_al_iniciar():
     """Si esta semana aún no tiene plan (primera vez o semana nueva), lo arma desde hoy."""
     hoy = pdb.hoy()
     domingo = lunes_de(hoy) + timedelta(days=6)
     hay = pdb.fila("SELECT id FROM bloques_dia WHERE origen = 'plan' AND fecha BETWEEN ? AND ? LIMIT 1",
                    (hoy.isoformat(), domingo.isoformat()))
+    if hay and pdb.ajuste("reglas_horario") != REGLAS_HORARIO and hoy < domingo:
+        # Reglas nuevas (ventanas, descanso 7:30 p. m., fines de semana): se rehace lo que queda de la semana
+        # desde mañana (lo que el señor puso a mano se conserva). Hoy lo corrige horario_reglas.ordenar_dia.
+        await armar_semana(hoy + timedelta(days=1), avisar=False)
+        print("🗓️ Horario del resto de la semana rehecho con las reglas nuevas")
+    if hay:
+        pdb.guardar_ajuste("reglas_horario", REGLAS_HORARIO)
     if not pdb.ajuste(f"cal_guardado:{hoy.isoformat()}") and hay:
         asyncio.create_task(sincronizar_dia(hoy))              # el día de hoy siempre va al calendario
     if not hay:

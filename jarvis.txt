@@ -9,3 +9,5 @@ curl https://api.fish.audio/v1/tts \
 ssh -i "C:\Users\Erick\.ssh\oracle-jarvis\ssh-key-2026-11-26.key" ubuntu@157.137.223.144
 
 Stop-ScheduledTask -TaskName "Jarvis Agente"; Start-ScheduledTask -TaskName "Jarvis Agente"
+
+sudo journalctl -u jarvis --since "13:30" --no-pager | grep -iE "telegram|conflict|❌|error|traceback|🐢|iniciando|started" | tail -60
