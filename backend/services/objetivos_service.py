@@ -39,6 +39,13 @@ SEMILLA = [
     ("Familia y amigos",           "veces",  2,  "0123456", "relaciones", ["familia", "amigos", "llame a", "visite a"]),
     ("Ajedrez (30 min)",           "veces",  3,  "0123456", "crecimiento", ["ajedrez", "chess"]),
 ]
+# Diciembre 2026: lectura después del almuerzo (5 días entre semana; el fin de semana suma si la hace) y música
+NUEVOS_DIC = [
+    ("Lectura de la tarde", "veces", 5, "0123456", "crecimiento", ["lectura de la tarde", "lectura despues del almuerzo",
+                                                                    "lei despues del almuerzo"]),
+    ("Guitarra",            "veces", 2, "0123456", "crecimiento", ["guitarra", "toque guitarra", "practique guitarra"]),
+    ("Piano",               "veces", 2, "0123456", "crecimiento", ["piano", "toque piano", "practique piano"]),
+]
 
 
 # ════════════════════════════════════════════════════════════
@@ -59,9 +66,15 @@ def sembrar():
         if not pdb.ajuste("ingles_sin_domingo"):
             pdb.ejecutar("UPDATE objetivos SET dias = '0,1,2,3,4,5' WHERE nombre = 'Inglés' AND dias = '0,1,2,3,4,5,6'")
             pdb.guardar_ajuste("ingles_sin_domingo", True)
+        if not pdb.ajuste("objetivos_lectura_musica"):
+            for nombre, tipo, meta, dias, cat, frases in NUEVOS_DIC:
+                if not pdb.fila("SELECT id FROM objetivos WHERE nombre = ?", (nombre,)):
+                    crear(nombre, tipo, meta, [int(d) for d in dias], cat, frases)
+            pdb.guardar_ajuste("objetivos_lectura_musica", True)
         return
-    for nombre, tipo, meta, dias, cat, frases in SEMILLA:
+    for nombre, tipo, meta, dias, cat, frases in SEMILLA + NUEVOS_DIC:
         crear(nombre, tipo, meta, [int(d) for d in dias], cat, frases)
+    pdb.guardar_ajuste("objetivos_lectura_musica", True)
     print(f"🎯 Objetivos iniciales creados ({len(SEMILLA)})")
 
 

@@ -92,6 +92,21 @@ async def startup():
     dichos.init()
     from .services import cuentas_cobro
     cuentas_cobro.init()
+    from .services import estudio_service          # Fase ESTUDIO: rutas desde CSV (la 1.ª vez carga las iniciales)
+    try:
+        estudio_service.cargar_iniciales()
+        from .services import estudio_franjas      # Etapas 2 y 3: franjas, proyectos, recall y refuerzos
+        estudio_franjas.init()
+        from .services import estudio_guia         # Etapa 4: microbloques y nivel A/B/C
+        estudio_guia.init()
+        from .services import estudio_avance       # Etapa 5: avance confirmado, bitácora y conceptos
+        estudio_avance.init()
+        from .services import notas_voz            # Etapa 6: cola de notas de voz (se transcriben en el PC)
+        notas_voz.init()
+        from .services import agenda               # recordatorios, tareas, actividades y eventos
+        agenda.init()
+    except Exception as e:
+        print(f"⚠️ Rutas de estudio: {e!r}")
 
     # Cada aviso llega a la app (WebSocket) y al celular (Telegram).
     # Los "privados" (contador, SOS) van SOLO a Telegram: nunca a la voz del PC.
@@ -126,6 +141,8 @@ async def startup():
         # Cada vez que el PC se conecta: reaplica el bloqueo nocturno y el modo activo
         pc_puente.al_conectar(bienestar_service.aplicar_noche)
         pc_puente.al_conectar(modes_service.restaurar_al_iniciar)
+        from .services import notas_voz
+        pc_puente.al_conectar(notas_voz.procesar_cola)        # notas de voz en cola → se transcriben ya
     init_scheduler()
     # Lo que toca la red o el archivo hosts corre en segundo plano: la API queda lista al instante
     asyncio.create_task(_arranque_en_segundo_plano())
@@ -240,6 +257,8 @@ app.include_router(crecimiento.router)
 app.include_router(metricas_router.router)
 app.include_router(voz.router)
 app.include_router(plan.router)
+from .routers import estudio as estudio_router
+app.include_router(estudio_router.router)
 app.include_router(seguridad.router)   # /auth/login
 app.include_router(pc_puente.router)   # /agente (WebSocket del PC)
 if ROL == "servidor":

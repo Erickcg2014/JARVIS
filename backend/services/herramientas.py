@@ -6,7 +6,7 @@ queda guardada, en el siguiente mensaje recuerda lo que ya le diste y ejecuta la
 """
 import json
 import os
-from datetime import date
+from datetime import date, timedelta
 
 import httpx
 
@@ -343,20 +343,39 @@ TOOLS = [
         },
     },
     {
-        "name": "crear_tarea",
-        "description": "Crea una tarea puntual en la lista de tareas (no es un objetivo semanal).",
+        "name": "agenda",
+        "description": "Recordatorios, tareas, actividades y eventos del señor. tipo: "
+                       "'recordatorio' (solo recordar: «recuérdame pagar la tarjeta»; NO es bloque, no ocupa tiempo), "
+                       "'tarea' (algo por hacer ese día, sin duración; NO es bloque; si tiene hora, solo se le recuerda "
+                       "a esa hora), 'actividad' (ocupa tiempo: «armar el arbolito, 2 horas»; si es de trabajo va en sus "
+                       "franjas de trabajo; si cae en horas de trabajo se le pregunta antes de reemplazarlas), "
+                       "'evento' (fijo, corre lo que había; sin hora de fin queda de 1 h y se pregunta cuánto dura). "
+                       "Si no dio hora, NO la inventes: déjala vacía y Jarvis le pregunta. Si es ambiguo (p. ej. "
+                       "«mañana tengo que llamar al banco»), pregúntale si es tarea, actividad o recordatorio. "
+                       "repetir solo si lo dijo: 'diario', 'semanal:0,3' (0 lunes … 6 domingo) o 'mensual:5'. "
+                       "accion 'listar' muestra lo pendiente.",
         "input_schema": {
             "type": "object",
-            "properties": {"titulo": {"type": "string"},
-                           "prioridad": {"type": "string", "enum": ["alta", "media", "baja"]},
-                           "fecha_limite": {"type": "string", "description": "YYYY-MM-DD"}},
-            "required": ["titulo"],
+            "properties": {
+                "accion": {"type": "string", "enum": ["crear", "listar"]},
+                "tipo": {"type": "string", "enum": ["recordatorio", "tarea", "actividad", "evento"]},
+                "texto": {"type": "string", "description": "Qué recordar / hacer (sin la fecha ni la hora)"},
+                "fecha": {"type": "string", "description": "YYYY-MM-DD (vacío: hoy)"},
+                "hora": {"type": "string", "description": "HH:MM 24 h, solo si la dijo"},
+                "hora_fin": {"type": "string", "description": "HH:MM 24 h (evento)"},
+                "minutos": {"type": "integer", "description": "duración (actividad / evento), solo si la dijo"},
+                "repetir": {"type": "string"},
+                "vence": {"type": "string", "description": "YYYY-MM-DD: vencimiento de la tarea, solo si lo dijo "
+                                                            "(si no, vence a los 7 días)"},
+                "trabajo": {"type": "boolean", "description": "actividad de trabajo (va en las franjas de trabajo)"}},
+            "required": ["accion"],
         },
     },
     {
         "name": "recordar",
-        "description": "Guarda un dato duradero sobre Erick para recordarlo siempre (gustos, horarios fijos, "
-                       "personas, compromisos). Úsala cuando diga 'recuerda que…' o comparta algo importante y estable.",
+        "description": "Memoria de largo plazo: guarda un dato duradero sobre Erick (gustos, personas, cómo le "
+                       "gusta algo). Úsala con «recuerda que…» sobre algo estable. NO para «recuérdame…» ni nada con "
+                       "fecha u hora: eso es la herramienta agenda (recordatorio).",
         "input_schema": {"type": "object", "properties": {"hecho": {"type": "string"}}, "required": ["hecho"]},
     },
     {
@@ -382,6 +401,77 @@ TOOLS = [
         "description": "Estadísticas de la semana (objetivos, bloques hechos/omitidos, motivos, retrasos) para "
                        "analizar qué falló y proponer ajustes de estrategia.",
         "input_schema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "tarde_en_familia",
+        "description": "Programa una tarde para compartir con su mamá, papá, hermano o la familia (solo cuando él lo "
+                       "pide). Entre semana va desde que termina la jornada hasta las 7:30 p. m. y lo de esa tarde pasa "
+                       "al día siguiente si cabe (si no, se cancela); si el día siguiente es fin de semana, se le "
+                       "ofrece con botones. En fin de semana solo se cancela lo de esa tarde.",
+        "input_schema": {"type": "object", "properties": {
+            "fecha": {"type": "string", "description": "YYYY-MM-DD"},
+            "con": {"type": "string", "description": "Con quién: mi mamá, mi papá, mi hermano, familia…"},
+            "desde": {"type": "string", "description": "HH:MM (opcional)"},
+            "hasta": {"type": "string", "description": "HH:MM (opcional)"}},
+            "required": ["fecha"]},
+    },
+    # ── Fase ESTUDIO (etapa 8) ──
+    {
+        "name": "ver_estudio",
+        "description": "Consulta el plan de estudio (rutas DataCamp/Backend/Servidores). que: 'ahora' (franja en curso, "
+                       "paso de la guía y capítulo), 'hoy' (franjas de hoy: trabajo o estudio y qué toca), 'rutas' "
+                       "(avance y qué sigue), 'estimados' (fecha estimada de cada ruta y si Coursera alcanza), "
+                       "'semana' (resumen semanal), 'bitacora', 'conceptos' (conceptos y refuerzos pendientes).",
+        "input_schema": {"type": "object", "properties": {
+            "que": {"type": "string", "enum": ["ahora", "hoy", "rutas", "estimados", "semana", "bitacora", "conceptos"]},
+            "ruta": {"type": "string", "description": "Opcional: DataCamp, Backend o Servidores"}},
+            "required": ["que"]},
+    },
+    {
+        "name": "cambiar_franja",
+        "description": "Cambia una franja de HOY (bloques de 1 h 15 min de la jornada) a trabajo o a estudio de una "
+                       "ruta. Ej.: «en esta franja voy a estudiar servidores», «la de las 2 es de trabajo en "
+                       "SolidarIA». Si llega trabajo y no hay espacio, el estudio de esa franja se pierde.",
+        "input_schema": {"type": "object", "properties": {
+            "cual": {"type": "string", "enum": ["esta", "siguiente"], "description": "Si no da hora"},
+            "hora": {"type": "string", "description": "HH:MM (24 h) de la franja, si la menciona"},
+            "tipo": {"type": "string", "enum": ["trabajo", "estudio"]},
+            "ruta": {"type": "string", "description": "Para estudio: DataCamp, Backend o Servidores"},
+            "proyecto": {"type": "string", "description": "Para trabajo: SolidarIA, DataSolidarIAHub, …"}},
+            "required": ["tipo"]},
+    },
+    {
+        "name": "avance_estudio",
+        "description": "Registra avance CONFIRMADO del temario (el temario solo avanza así). accion='termine': terminó "
+                       "capítulo(s), la sesión de un capítulo largo, o el módulo/curso entero. accion='avance': avance "
+                       "parcial («avancé hasta la lección 3 / hasta X»). Sin ruta se usa la franja de estudio en curso "
+                       "o la más reciente. No lo uses para horas de un objetivo (eso es registrar_avance).",
+        "input_schema": {"type": "object", "properties": {
+            "accion": {"type": "string", "enum": ["termine", "avance"]},
+            "unidad": {"type": "string", "enum": ["capitulo", "sesion", "modulo", "curso"]},
+            "cantidad": {"type": "integer", "description": "Capítulos terminados (por defecto 1)"},
+            "lugar": {"type": "string", "description": "Para 'avance': lección o capítulo al que llegó"},
+            "capitulo": {"type": "string", "description": "Para 'termine': nombre del capítulo, si lo dice"},
+            "ruta": {"type": "string"}},
+            "required": ["accion"]},
+    },
+    {
+        "name": "gestionar_estudio",
+        "description": "Otras acciones del estudio: 'concepto' (anotar algo que no entendió), 'entendi' (concepto "
+                       "aclarado), 'refuerzo' (algo que falló en el recall), 'reforzado', 'nota' (bitácora), "
+                       "'intensidad' (normal 8 · intenso 13 · máximo 17 franjas/semana), 'activar_fuente' / "
+                       "'pausar_fuente' (Coursera, Udemy; meses), 'proyecto' (nuevo proyecto de trabajo), "
+                       "'siguiente_paso' (adelantar el microbloque de la franja) y 'nivel_ia' (A aprender, "
+                       "B entender, C trámite, para la franja de trabajo) y 'descanso_almuerzo' (cambiar la franja "
+                       "de las 12 m. por descanso; máximo 2 por semana; si era estudio se repone).",
+        "input_schema": {"type": "object", "properties": {
+            "accion": {"type": "string", "enum": ["concepto", "entendi", "refuerzo", "reforzado", "nota", "intensidad",
+                                                  "activar_fuente", "pausar_fuente", "proyecto", "siguiente_paso",
+                                                  "nivel_ia", "descanso_almuerzo"]},
+            "texto": {"type": "string", "description": "Concepto, tema, nota, nombre del proyecto o de la fuente"},
+            "nivel": {"type": "string", "description": "normal|intenso|maximo o A|B|C"},
+            "meses": {"type": "integer"}},
+            "required": ["accion"]},
     },
 ]
 
@@ -422,7 +512,82 @@ def memoria() -> list[dict]:
 
 
 MUTANTES = {"agente_programador", "editar_horario", "crear_documento", "hacer_acta", "plan_horario", "orden_pc", "configurar_jarvis", "crear_objetivo", "editar_objetivo", "registrar_avance", "deshacer_registro", "crear_bloque",
-            "eliminar_bloque", "accion_bloque", "reportar_dia", "iniciar_modo", "crear_tarea", "recordar", "olvidar"}
+            "eliminar_bloque", "accion_bloque", "reportar_dia", "iniciar_modo", "agenda", "recordar", "olvidar",
+            "cambiar_franja", "avance_estudio", "gestionar_estudio", "tarde_en_familia"}
+
+
+async def _estudio(nombre: str, args: dict) -> dict:
+    """Herramientas de la Fase ESTUDIO: usan las mismas funciones que las frases y la app."""
+    from . import estudio_service as es, estudio_franjas as fr, estudio_guia as guia, estudio_avance as av, \
+        estudio_cierre as cierre
+    es.init(); fr.init(); guia.init(); av.init()
+    hoy = pdb.hoy()
+    if nombre == "ver_estudio":
+        que = args.get("que", "ahora")
+        if que == "ahora":
+            return {"texto": guia.ahora()["texto"]}
+        if que == "hoy":
+            return {"texto": fr.para_hoy(hoy, con_botones=False)["texto"]}
+        if que == "rutas":
+            return {"texto": es.resumen_texto()}
+        if que == "estimados":
+            return {"texto": cierre.texto_estimados(args.get("ruta"))}
+        if que == "semana":
+            return {"texto": cierre.resumen_semana()}
+        if que == "bitacora":
+            return {"texto": av.texto_bitacora(hoy - timedelta(days=hoy.weekday()), hoy)}
+        refs = fr.refuerzos_pendientes()
+        return {"texto": av.texto_conceptos() + ("\n📌 Por reforzar: " + " · ".join(r["tema"] for r in refs)
+                                                if refs else "")}
+    if nombre == "cambiar_franja":
+        hora = (args.get("hora") or "").strip() or None
+        f = fr._franja_objetivo(hoy, args.get("cual") or "esta", hora)
+        if not f:
+            return {"error": "No encontré esa franja en el horario de hoy."}
+        ruta = es.ruta_por_nombre(args["ruta"]) if args.get("ruta") else None
+        proyecto = (args.get("proyecto") or "").strip()
+        if proyecto:
+            proyecto = next((p for p in fr.proyectos() if es._norm(p) == es._norm(proyecto)), proyecto)
+        return {"resultado": fr._elegir(f, "estudio" if args["tipo"] == "estudio" else "trabajo", ruta=ruta,
+                                        proyecto=proyecto if args["tipo"] == "trabajo" else "")}
+    if nombre == "avance_estudio":
+        ruta = args.get("ruta") or ""
+        if args["accion"] == "avance":
+            if not args.get("lugar"):
+                return {"error": "Falta hasta dónde llegó (lección o capítulo)."}
+            return {"resultado": av.avance_hasta(args["lugar"], ruta)}
+        return {"resultado": av.termine(args.get("unidad") or "capitulo", max(1, int(args.get("cantidad") or 1)),
+                                        ruta, args.get("capitulo") or "")}
+    # gestionar_estudio
+    acc, texto = args["accion"], (args.get("texto") or "").strip()
+    if acc == "concepto":
+        return {"resultado": av.concepto(texto)}
+    if acc == "entendi":
+        return {"resultado": av.resolver(texto)}
+    if acc == "refuerzo":
+        return {"resultado": fr.agregar_refuerzo(texto)}
+    if acc == "reforzado":
+        r = next((x for x in fr.refuerzos_pendientes() if es._norm(texto) in es._norm(x["tema"])), None)
+        return {"resultado": fr.reforzado(r["id"])} if r else {"error": f"No tengo «{texto}» por reforzar."}
+    if acc == "nota":
+        return {"resultado": av.nota(texto)}
+    if acc == "intensidad":
+        return {"resultado": fr.cambiar_intensidad(es._norm(args.get("nivel") or texto))}
+    if acc == "activar_fuente":
+        return {"resultado": es.activar_fuente(texto or "coursera", args.get("meses"))}
+    if acc == "pausar_fuente":
+        return {"resultado": es.pausar_fuente(texto or "coursera")}
+    if acc == "proyecto":
+        return {"resultado": fr.agregar_proyecto(texto)}
+    if acc == "descanso_almuerzo":
+        x = next((y for y in fr._franjas(hoy) if fr.es_pre_almuerzo(y)), None)
+        return {"resultado": fr.tomar_descanso(x["id"])} if x else {"error": "Hoy no hay franja antes del almuerzo."}
+    f = guia.franja_ahora()
+    if not f:
+        return {"error": "No hay una franja en curso."}
+    if acc == "siguiente_paso":
+        return {"resultado": guia.siguiente_paso(f)}
+    return {"resultado": guia.poner_nivel(f, (args.get("nivel") or texto or "B")[:1])}
 
 
 async def _editar_horario(args: dict, ctx: dict) -> dict:
@@ -676,15 +841,20 @@ async def ejecutar(nombre: str, args: dict, ctx: dict) -> dict:
                 ctx["accion"] = r["accion"]
             return {"resultado": r["respuesta"]}
 
-        if nombre == "crear_tarea":
-            from .seguridad import crear_token
-            async with httpx.AsyncClient(base_url=API, timeout=20,
-                                         headers={"Authorization": f"Bearer {crear_token()[0]}"}) as c:
-                r = await c.post("/tasks/", json={"titulo": args["titulo"], "descripcion": "",
-                                                  "prioridad": args.get("prioridad", "media"),
-                                                  "fecha_limite": args.get("fecha_limite", "")})
-                r.raise_for_status()
-            return {"ok": True}
+        if nombre == "agenda":
+            from . import agenda as ag
+            if args.get("accion") == "listar":
+                return {"resultado": ag.lista_texto()["texto"]}
+            if not args.get("tipo"):
+                return {"error": "Falta el tipo: recordatorio, tarea, actividad o evento (pregúntale si no es claro)."}
+            r = ag.crear(args["tipo"], args.get("texto") or "", date.fromisoformat(args["fecha"]) if args.get("fecha")
+                         else None, args.get("hora") or None, args.get("minutos"), args.get("repetir") or "",
+                         args.get("trabajo"), args.get("hora_fin") or None,
+                         date.fromisoformat(args["vence"]) if args.get("vence") else None)
+            if r.get("botones"):
+                ctx["accion"] = {"tipo": "botones", "botones": r["botones"]}
+            return {"resultado": ag.limpio(r["texto"]),
+                    "nota": "Dile el resultado tal cual; si pregunta algo, espera su respuesta."}
 
         if nombre == "recordar":
             mid = pdb.ejecutar("INSERT INTO memoria (hecho, creado) VALUES (?, ?)",
@@ -707,6 +877,15 @@ async def ejecutar(nombre: str, args: dict, ctx: dict) -> dict:
             return {"titulo": l["titulo"], "referencia": l["referencia_larga"], "versiculos_clave": l["clave"],
                     "idea": l["idea"], "enlace": l["url"],
                     "nota": "Invítalo a leerla en su Biblia; no cites el texto literal."}
+
+        if nombre in ("ver_estudio", "cambiar_franja", "avance_estudio", "gestionar_estudio"):
+            return await _estudio(nombre, args)
+        if nombre == "tarde_en_familia":
+            from . import tarde_familia as tf
+            a = tf._m(args["desde"]) if args.get("desde") else None
+            z = tf._m(args["hasta"]) if args.get("hasta") else None
+            r = tf.programar(date.fromisoformat(args["fecha"]), args.get("con") or "familia", a, z)
+            return {"resultado": r["texto"], "botones": r["botones"]}
 
         if nombre == "revisar_semana":
             est = horario.estadisticas_semana()

@@ -50,6 +50,9 @@
   </div>
 
   <!-- ══ Escenario: la esfera ══ -->
+  <!-- Fase ESTUDIO: franja en curso con su paso actual (no se muestra si no hay franjas) -->
+  <app-ahora-card class="ahora-home" [compacta]="true" />
+
   <section
     class="escenario"
     (click)="compacto() && sphereState() === 'idle' ? talk() : null"

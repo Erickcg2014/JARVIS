@@ -116,6 +116,44 @@ async def checkin_reporte():
     await _seguro(hacer(), "check-in de reporte")
 
 
+async def recall_estudio():
+    """7:45 a. m. (lun–vie): recall opcional de ayer + «Para hoy tiene…» (Fase ESTUDIO). Solo días laborales."""
+    async def _hacer():
+        from . import estudio_franjas
+        m = estudio_franjas.mensaje_manana()
+        if m:
+            from .horario_service import _avisar
+            await _avisar(m["texto"], m["botones"], tipo="notificacion")
+    await _seguro(_hacer(), "recall de estudio")
+
+
+async def cierre_estudio():
+    """Viernes 1:50 p. m.: resumen de la semana de estudio antes del cierre de las 2:00 p. m."""
+    from .estudio_cierre import enviar_cierre
+    await _seguro(enviar_cierre(), "cierre de estudio")
+
+
+async def notas_de_voz():
+    """Cada 15 min: si el PC está en línea, transcribe las notas de voz que quedaron en cola."""
+    from .notas_voz import procesar_cola, pendientes
+    if pendientes():
+        await _seguro(procesar_cola(), "notas de voz")
+
+
+def _agenda(momento: str):
+    """8:01 a. m. y 2:01 p. m.: recordatorios y tareas del día · 9:02 p. m.: ¿hizo las tareas y actividades?"""
+    async def job():
+        async def _hacer():
+            from . import agenda
+            from .horario_service import _avisar
+            r = agenda.mensaje_noche() if momento == "noche" else agenda.lista_texto(momento)
+            if r and r.get("texto"):
+                await _avisar(r["texto"], r.get("botones") or [], tipo="recordatorio")
+        await _seguro(_hacer(), f"agenda ({momento})")
+    job.__name__ = f"agenda_{momento}"
+    return job
+
+
 async def recordatorio_habitos():
     await _notify("habito", "⚡ Recuerda registrar tus hábitos del día antes de que termine.")
 
@@ -273,6 +311,12 @@ def init_scheduler():
         (pendientes_de_ayer,   CronTrigger(hour=9, minute=0)),
         (pagos_al_calendario,  CronTrigger(hour=7, minute=5)),
         (checkin,              CronTrigger(hour=14, minute=0)),
+        (recall_estudio,       CronTrigger(day_of_week="mon-fri", hour=7, minute=45)),
+        (cierre_estudio,       CronTrigger(day_of_week="fri", hour=13, minute=50)),
+        (notas_de_voz,         CronTrigger(minute="*/15")),
+        (_agenda("manana"),    CronTrigger(hour=8, minute=1)),
+        (_agenda("tarde"),     CronTrigger(hour=14, minute=1)),
+        (_agenda("noche"),     CronTrigger(hour=21, minute=2)),
         (checkin_reporte,      CronTrigger(hour=12, minute=30)),     # «¿cómo va el día?» si no ha escrito en ~3 h
         (checkin_reporte,      CronTrigger(hour=17, minute=30)),
         (resumen_no_visto,     CronTrigger(day_of_week="mon", hour=12, minute=0)),

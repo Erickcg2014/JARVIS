@@ -198,7 +198,8 @@ def _cuerpo(bd: dict) -> dict:
         "summary": f"{prefijo}{bd.get('emoji') or ''} {bd['titulo']}".replace("  ", " ").strip(),
         "start": {"dateTime": ini.isoformat(), "timeZone": "America/Bogota"},
         "end": {"dateTime": fin.isoformat(), "timeZone": "America/Bogota"},
-        "description": bd.get("minima") and f"Versión mínima: {bd['minima']}" or "",
+        "description": "\n\n".join(x for x in (bd.get("descripcion") or "",
+                                                 bd.get("minima") and f"Versión mínima: {bd['minima']}" or "") if x),
         "reminders": {"useDefault": False, "overrides": [{"method": "popup", "minutes": 5}]},
         "extendedProperties": {"private": {"jarvis_bd": str(bd["id"])}},
         "transparency": "transparent",          # no te marca como «ocupado» para otros

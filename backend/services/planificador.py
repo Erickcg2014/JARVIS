@@ -434,6 +434,7 @@ def planear(desde: date, hasta: date, ocupado_trabajo: dict | None = None) -> li
     reuniones = {d: sorted(tuple(x) for x in trabajo.get(d.isoformat(), [])) for d in dias}
     fin_manana: dict[date, int] = {}
     almuerzo_ini: dict[date, int] = {}
+    fin_lectura: dict[date, int] = {}
     plan: list[dict] = []
 
     def ya_fijo(d: date, clave: str) -> bool:
@@ -496,8 +497,31 @@ def planear(desde: date, hasta: date, ocupado_trabajo: dict | None = None) -> li
         almuerzo_ini[d] = ini
         if aplica(acts["almuerzo_comer"], d):
             poner(acts["almuerzo_comer"], d, ini, dur_alm)
+        fin_comida = ini + dur_alm
         if aplica(acts["loza"], d):
             poner(acts["loza"], d, ini + dur_alm, int(acts["loza"]["duracion"]))
+            fin_comida += int(acts["loza"]["duracion"])
+        # Lectura de 30 min justo después del almuerzo (rutina para volver a la labor). Rota el libro por día.
+        if td != "descanso" and not ya_fijo(d, "lectura"):
+            tema_l, emo_l = tema_lectura(d)
+            # justo después; si hay una reunión de GBA, apenas termine (dentro de las 2 h siguientes)
+            t_l = hueco(d, [[_hhmm(fin_comida), _hhmm(fin_comida + 150)]], LECTURA_MIN, fin_comida, fin_comida)
+            if t_l is not None:
+                poner({**LECTURA, "emoji": emo_l}, d, t_l, LECTURA_MIN,
+                      titulo="Lectura libre" if tema_l == "libre" else f"Lectura: {tema_l}")
+                if t_l == fin_comida:
+                    fin_comida += LECTURA_MIN
+        fin_lectura[d] = fin_comida
+        # Fase ESTUDIO: recall de ayer (15 min antes de la primera franja) y cierre semanal del viernes a las 2 p. m.
+        if td == "laboral":
+            ini_t = _m(trabajo_cfg["inicio"])
+            r_ini = max(fin_manana[d], ini_t - RECALL_MIN)
+            if r_ini + RECALL_MIN <= ini_t:
+                poner(RECALL, d, r_ini, RECALL_MIN)
+        if d.weekday() == 4 and td not in ("descanso",):
+            t_c = hueco(d, [["14:00", "17:30"]], 90, max(_m("14:00"), fin_lectura[d]), max(_m("14:00"), fin_lectura[d]))
+            if t_c is not None:
+                poner(CIERRE_ESTUDIO, d, t_c, 90)
         # Aseo general: sábado de 8:00 a. m. a 1:00 p. m. (y el miércoles si no trabaja), apenas termine la rutina
         ag = acts.get("aseo_general")
         if ag and aplica(ag, d) and (v := ventanas_para("aseo_general", d)):
@@ -575,14 +599,14 @@ def planear(desde: date, hasta: date, ocupado_trabajo: dict | None = None) -> li
         for a_, b_ in tramos:
             t = a_
             while b_ - t >= 20:
-                dur = min(int(trabajo_cfg["bloque_max"]), b_ - t)
+                dur = min(FRANJA_MIN, b_ - t)            # franjas de 1 h 15 min (Fase ESTUDIO)
                 if 0 < (b_ - t) - dur < 30:          # no dejar un pedacito suelto al final
                     dur = b_ - t
                 despues = next((r for r in reuniones[d] if r[0] == t + dur), None)
                 nota = f"Sigue reunión a las {h12(despues[0])}" if despues else ""
-                poner(tw, d, t, dur, nota=nota, verificar="noche" if primero else None)
+                poner(tw, d, t, dur, nota=nota, verificar="noche" if primero else None, titulo="Trabajo")
                 primero = False
-                t += dur + int(trabajo_cfg["pausa"])
+                t += dur + FRANJA_PAUSA
         for x, y in reuniones[d]:
             poner({"clave": "reunion", "titulo": "Reunión GBA", "emoji": "📞", "tipo": "reunion", "color": "sistema"},
                   d, x, y - x, ocupa=False)
@@ -592,6 +616,18 @@ def planear(desde: date, hasta: date, ocupado_trabajo: dict | None = None) -> li
 
     for clave in ("datacamp", "versatil"):
         semanal(acts[clave], lambda d, c=clave: ventanas_para(c, d))
+
+    # 5b) Guitarra y piano: sábado y domingo en la tarde, 30 min de cada uno (nunca dos seguidos del mismo)
+    for d in dias:
+        if d.weekday() not in MUSICA_ORDEN or tipos[d] == "descanso":
+            continue
+        for clave in MUSICA_ORDEN[d.weekday()]:
+            a = MUSICA[clave]
+            if ya_fijo(d, clave):
+                continue
+            t = hueco(d, ventanas_para(clave, d), MUSICA_MIN, None, fin_manana[d])
+            if t is not None:
+                poner(a, d, t, MUSICA_MIN)
 
     # 6) Inglés: en la mañana después de la Biblia; si no alcanza, después del trabajo
     ing = acts["ingles"]
@@ -635,6 +671,12 @@ def planear(desde: date, hasta: date, ocupado_trabajo: dict | None = None) -> li
                        "titulo": "Descanso y desconexión" if td == "domingo" else "Descanso",
                        "color": "salud"}, d, x, min(largo, 60), verificar=None)
 
+    # 8) Noche (7:30 a 9:30 p. m.): descanso y desconexión entre la revisión, el cumplimiento y la cama
+    for d in dias:
+        for x, y in _libres(ocupado[d], _m(DESCANSO), _m(NOCHE_HASTA)):
+            if y - x >= 10:
+                poner(DESCANSO_NOCHE, d, x, y - x, verificar=None)
+
     return sorted(plan, key=lambda p: (p["fecha"] or "9999", p["hora"] if p.get("hora") else "99:99"))
 
 
@@ -675,6 +717,11 @@ def guardar(plan: list[dict], desde: date, hasta: date) -> dict:
              p.get("modo"), p["clave"], p["tipo"], p.get("emoji", ""), p.get("minima", ""), p.get("color", ""),
              p.get("verificar"), p.get("nota", "")))
         nuevos.append(bid)
+    try:                                   # Fase ESTUDIO: cada franja queda de trabajo o de estudio (con su contenido)
+        from . import estudio_franjas
+        nuevos += [i for i in estudio_franjas.asignar_rango(max(desde, ahora.date()), hasta) if i not in nuevos]
+    except Exception as e:
+        print(f"⚠️ No pude repartir las franjas de estudio: {e!r}")
     return {"nuevos": nuevos, "faltantes": faltantes, "eventos_borrar": eventos_borrar}
 
 
@@ -902,6 +949,46 @@ def _almuerzo_de(d: date) -> int:
     return _m(f["hora"]) if f else _m("13:00")
 
 
+FRANJA_MIN = 75                  # Fase ESTUDIO: la jornada se parte en franjas de 1 h 15 min
+FRANJA_PAUSA = 5
+RECALL_MIN = 15
+RECALL = {"clave": "recall", "titulo": "Recall de ayer (opcional)", "emoji": "🧠", "tipo": "rutina", "color": "sistema"}
+CIERRE_ESTUDIO = {"clave": "cierre_estudio", "titulo": "Cierre semanal de estudio", "emoji": "📝", "tipo": "ancla",
+                  "color": "sistema"}
+# ── Ajustes de diciembre 2026: lectura después del almuerzo, música el fin de semana, descanso en la noche ──
+LECTURA = {"clave": "lectura", "titulo": "Lectura", "emoji": "📚", "tipo": "rutina", "color": "crecimiento",
+           "objetivo": "Lectura de la tarde", "verificar": "noche", "minima": "Aunque sean 5 páginas"}
+LECTURA_MIN = 30
+# Rotación de libros (el señor lee literatura, medicina y ajedrez); domingo: lo que quiera
+LECTURA_TEMAS = {0: ("Literatura", "📖"), 1: ("Medicina", "⚕️"), 2: ("Ajedrez", "♟️"), 3: ("Literatura", "📖"),
+                 4: ("Medicina", "⚕️"), 5: ("Ajedrez", "♟️"), 6: ("libre", "📚")}
+MUSICA = {
+    "guitarra": {"clave": "guitarra", "titulo": "Guitarra", "emoji": "🎸", "tipo": "semanal", "color": "crecimiento",
+                 "objetivo": "Guitarra", "verificar": "noche", "minima": "10 min de práctica"},
+    "piano": {"clave": "piano", "titulo": "Piano", "emoji": "🎹", "tipo": "semanal", "color": "crecimiento",
+              "objetivo": "Piano", "verificar": "noche", "minima": "10 min de práctica"},
+}
+MUSICA_MIN = 30
+# sábado: guitarra y luego piano · domingo: piano y luego guitarra (2 sesiones de cada uno a la semana)
+MUSICA_ORDEN = {5: ("guitarra", "piano"), 6: ("piano", "guitarra")}
+DESCANSO_NOCHE = {"clave": "hueco_descanso", "titulo": "Descanso y desconexión", "emoji": "🌙", "tipo": "hueco",
+                  "color": "salud"}
+NOCHE_HASTA = "21:30"
+# Fin de semana y festivos: días teóricos de descanso. Solo esto tiene aviso (suave, sin insistir) y cuenta en la
+# verificación; lo demás es opcional: sin avisos, sin «aún no arranca», sin bloqueo, y si no se hace no es fallo.
+FIJOS_FINDE = {"misa_jueves", "misa_domingo", "aseo_general", "almuerzo", "sacha"}
+VERIFICA_FINDE = FIJOS_FINDE | {"tarde_familia", "evento", "cama"}
+
+
+def dia_tranquilo(d: date) -> bool:
+    """Sábado, domingo, festivo o periodo de descanso: sin presión."""
+    return _es_finde(tipo_dia(d))
+
+
+def tema_lectura(d: date) -> tuple[str, str]:
+    return LECTURA_TEMAS[d.weekday()]
+
+
 DESCANSO = "19:30"               # desde las 7:30 p. m. es descanso, todos los días (sin estudio, ejercicio ni oficio)
 META_GIMNASIO = 3                # días de gimnasio a la semana
 
@@ -972,6 +1059,11 @@ def ventanas_para(clave: str, d: date) -> list[list[str]]:
     if clave == "loza":
         a = _almuerzo_de(d)
         return [[_hhmm(a), DESCANSO]]
+    if clave == "lectura":                                          # justo después del almuerzo
+        a = _almuerzo_de(d)
+        return [[_hhmm(a + 30), _hhmm(a + 150)]]
+    if clave in MUSICA:                                             # guitarra y piano: fin de semana en la tarde
+        return [["14:00", DESCANSO]] if d.weekday() >= 5 and td != "descanso" else []
     if laboral:                                                     # cualquier otra: fuera de la jornada
         return [tarde_laboral]
     return libre
@@ -1111,6 +1203,8 @@ def items_por_verificar(fecha: date | None = None) -> list[dict]:
             continue
         if verif not in ("noche", "inicio"):
             continue
+        # Fin de semana / festivo: solo lo fijo cuenta; lo demás es opcional (si lo hizo suma, si no, no es fallo)
+        f["opcional"] = dia_tranquilo(fecha) and f.get("clave") not in VERIFICA_FINDE and f.get("tipo") != "evento"
         # Lo registrado por otro lado («fui al gym», un modo terminado) cuenta solo
         if not f.get("verificado") and f["objetivo_id"]:
             if f["estado"] == "hecho" or pdb.fila("SELECT id FROM registros WHERE objetivo_id = ? AND fecha = ? AND origen NOT IN ('verificacion')",
@@ -1172,6 +1266,8 @@ def checklist(fecha: date | None = None) -> dict:
     items = items_por_verificar(fecha)
     if not items:
         return {"texto": "Hoy no hay nada por verificar.", "botones": [], "items": [], "completo": True}
+    opcionales = [i for i in items if i.get("opcional") and not i.get("verificado")]
+    items = [i for i in items if not (i.get("opcional") and not i.get("verificado"))]
     pend = [i for i in items if not i.get("verificado")]
     lineas = [f"✅ Cumplimiento del {fecha_txt(fecha)}:"]
     datos = []
@@ -1192,19 +1288,27 @@ def checklist(fecha: date | None = None) -> dict:
                         {"texto": "❌", "data": f"ver:{i['id']}:no"}])
     if len(pend) > 1:
         botones.append([{"texto": "✔️ Todo lo demás: SÍ", "data": f"ver:todo:{fecha.isoformat()}"}])
+    if opcionales:                                   # fin de semana: sin presión, solo si lo hizo
+        lineas.append("\n🌿 Opcional (día de descanso: si lo hizo, tóquelo; si no, no pasa nada): "
+                      + " · ".join(f"{i['emoji']} {NOMBRE_CUMPLIMIENTO.get(i['clave'], i['titulo'])}" for i in opcionales))
+        for i in opcionales:
+            nombre = NOMBRE_CUMPLIMIENTO.get(i["clave"], i["titulo"])
+            botones.append([{"texto": f"🌿 Sí hice: {i['emoji']} {nombre[:22]}", "data": f"ver:{i['id']}:si"}])
+    if not items and not opcionales:
+        return {"texto": "Hoy no hay nada por verificar.", "botones": [], "items": [], "completo": True}
     return {"texto": "\n".join(lineas), "botones": botones, "completo": not pend, "items": datos}
 
 
 def verificar_todo(fecha: date) -> None:
     for i in items_por_verificar(fecha):
-        if not i.get("verificado"):
+        if not i.get("verificado") and not i.get("opcional"):
             verificar(i["id"], "si")
 
 
 def cierre_del_dia(fecha: date | None = None) -> str:
     """Puntaje del día + lo que va en riesgo esta semana + motivación."""
     fecha = fecha or pdb.hoy()
-    items = items_por_verificar(fecha)
+    items = [i for i in items_por_verificar(fecha) if not (i.get("opcional") and not i.get("verificado"))]
     hechos = sum(VALORES[i["verificado"]][2] for i in items if i.get("verificado"))
     total = len(items) or 1
     pct = round(100 * hechos / total)
@@ -1217,6 +1321,8 @@ def cierre_del_dia(fecha: date | None = None) -> str:
         lineas.append(f"🌟 {p['nombre']}: {p['texto'].rstrip('!')}. Superar la meta es lo que lo hace subir de nivel.")
     del_plan = {a.get("objetivo") for a in plantilla()["actividades"]}
     riesgo = [p for p in progreso if p["estado"] in ("atrasado", "en_riesgo") and p["nombre"] in del_plan]
+    if dia_tranquilo(fecha):
+        riesgo = []                                  # fin de semana / festivo: sin presión
     for p in riesgo[:3]:
         lineas.append(f"• {p['nombre']}: {p['texto']}. {frase_objetivo(p['nombre'], p)}")
     lineas.append(frase_motivacion(pct))
@@ -1566,6 +1672,7 @@ async def revision_nocturna() -> dict:
         partes.append(f"\n⏰ Hoy se levantó a las {h12(desp['hora_real'])}. Meta pequeña para mañana: "
                       f"{h12(meta)}, 15 minutos antes. Le aviso a la hora y otra vez a los 10 minutos.")
 
+    botones.append([{"texto": "🏡 Mañana: tarde en familia", "data": "chat:mañana en la tarde comparto en familia"}])
     partes.append("\n¿Lo dejamos así? Si tiene algo extra (diligencias, decoración, visitas…), dígamelo y lo "
                   "acomodo. A las 10:00 p. m. lo guardo en su calendario.")
     botones.append([{"texto": "✅ Está bien", "data": "chat:el horario de mañana está bien"},
@@ -1614,10 +1721,11 @@ NOMBRE_CUMPLIMIENTO = {"trabajo": "Laboral", "gimnasio": "Ejercicio (gimnasio)",
                        "biblia": "Lectura bíblica", "misa_jueves": "Misa", "misa_domingo": "Misa",
                        "ingles": "Inglés", "versatil": "Aprendizaje versátil", "almuerzo": "Ayudar a mamá",
                        "loza": "Loza", "despertar": "Despertar a tiempo", "sacha": "Sacar a Sacha",
-                       "familia": "Tiempo en familia"}
+                       "familia": "Tiempo en familia", "lectura": "Lectura de la tarde", "guitarra": "Guitarra",
+                       "piano": "Piano", "tarde_familia": "Tarde en familia"}
 
 
-REGLAS_HORARIO = 3               # súbalo cuando cambien las reglas de ventanas: rehace la semana al arrancar
+REGLAS_HORARIO = 5               # súbalo cuando cambien las reglas de ventanas: rehace la semana al arrancar
 
 
 async def preparar_al_iniciar():

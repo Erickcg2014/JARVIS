@@ -1,46 +1,57 @@
-from fastapi import APIRouter, Depends
+"""Página «Tareas» de la app: recordatorios, tareas y actividades de la agenda (services/agenda.py)."""
+from datetime import date
+
+from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
-from sqlalchemy.orm import Session
-from ..db.database import get_db
-from ..db.models import Task
-from typing import Optional
-from datetime import datetime
 
-router = APIRouter(prefix="/tasks", tags=["tasks"])
+from ..services import agenda
 
-class TaskCreate(BaseModel):
+router = APIRouter(prefix="/tasks", tags=["tareas"])
+
+
+class Nueva(BaseModel):
     titulo: str
     descripcion: str = ""
     prioridad: str = "media"
-    fecha_limite: Optional[str] = None
+    fecha_limite: str | None = None
+    hora: str | None = None            # HH:MM (opcional: si no, queda «durante el día»)
+    tipo: str = "tarea"                # tarea | recordatorio
+
 
 @router.get("/")
-def get_tasks(db: Session = Depends(get_db)):
-    return db.query(Task).order_by(Task.creado_en.desc()).all()
+def listar():
+    return agenda.para_app()
+
 
 @router.post("/")
-def create_task(task: TaskCreate, db: Session = Depends(get_db)):
-    fecha = datetime.fromisoformat(task.fecha_limite) if task.fecha_limite else None
-    nueva = Task(titulo=task.titulo, descripcion=task.descripcion,
-                 prioridad=task.prioridad, fecha_limite=fecha)
-    db.add(nueva)
-    db.commit()
-    db.refresh(nueva)
-    return nueva
+def crear(n: Nueva):
+    agenda.init()
+    tipo = n.tipo if n.tipo in ("tarea", "recordatorio") else "tarea"
+    limite = date.fromisoformat(n.fecha_limite) if n.fecha_limite else None
+    if tipo == "tarea":                    # en la app, «fecha límite» es el vencimiento; la tarea empieza hoy
+        r = agenda.crear(tipo, n.titulo.strip(), None, n.hora or None, vence=limite)
+    else:
+        r = agenda.crear(tipo, n.titulo.strip(), limite, n.hora or None)
+    it = agenda.pdb.fila("SELECT id, estado FROM agenda ORDER BY id DESC LIMIT 1")
+    if it and it["estado"] == "esperando_hora":        # desde la app no se pregunta: queda durante el día
+        agenda.poner_hora(it["id"], None)
+    return {"ok": True, "texto": r["texto"]}
 
-@router.patch("/{task_id}/estado")
-def update_estado(task_id: int, estado: str, db: Session = Depends(get_db)):
-    task = db.query(Task).filter(Task.id == task_id).first()
-    if not task:
-        return {"error": "Tarea no encontrada"}
-    task.estado = estado
-    db.commit()
-    return task
 
-@router.delete("/{task_id}")
-def delete_task(task_id: int, db: Session = Depends(get_db)):
-    task = db.query(Task).filter(Task.id == task_id).first()
-    if task:
-        db.delete(task)
-        db.commit()
-    return {"ok": True}
+@router.patch("/{tid}/estado")
+def estado(tid: int, estado: str):
+    agenda.init()
+    if not agenda._get(tid):
+        raise HTTPException(404, "No encontré esa tarea.")
+    if estado == "hecho":
+        return {"texto": agenda.marcar(tid, "hecho")}
+    agenda._upd(tid, estado="pendiente")
+    return {"texto": "Listo."}
+
+
+@router.delete("/{tid}")
+def borrar(tid: int):
+    agenda.init()
+    if not agenda._get(tid):
+        raise HTTPException(404, "No encontré esa tarea.")
+    return {"texto": agenda.marcar(tid, "descartado")}

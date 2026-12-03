@@ -27,7 +27,7 @@ API = os.getenv("JARVIS_API_URL", "http://127.0.0.1:8000")
 REPORTES = Path(__file__).resolve().parents[1] / "data" / "reportes"
 
 MUTANTES = {"crear_objetivo", "editar_objetivo", "registrar_avance", "deshacer_registro", "crear_bloque",
-            "eliminar_bloque", "accion_bloque", "iniciar_modo", "crear_tarea", "recordar", "olvidar"}
+            "eliminar_bloque", "accion_bloque", "iniciar_modo", "agenda", "recordar", "olvidar"}
 
 # Metas de tiempo (ms)
 META = {"atajo": 500, "ia": 3000, "ia_herramientas": 5000}
@@ -81,7 +81,7 @@ CASOS = [
     ("¿qué tengo en el horario de hoy?", "ia", ["ver_horario"]),
     ("agrega DataCamp lunes y miércoles a las 7 pm por una hora", "ia", ["crear_bloque"]),
     ("recuerda que los martes tengo clase de 6 a 8 pm", "ia", ["recordar"]),
-    ("crea una tarea para pagar el internet el viernes, prioridad alta", "ia", ["crear_tarea"]),
+    ("crea una tarea para pagar el internet el viernes", "agenda", []),
     ("estoy con mucha rabia, dame algo para leer", "ia", ["lectura_para"]),
 ]
 

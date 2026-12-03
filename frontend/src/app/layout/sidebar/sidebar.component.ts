@@ -23,18 +23,19 @@ export class SidebarComponent {
   sidebarToggled = output<boolean>();
 
   nav: NavItem[] = [
-    { path: '/', icon: '◎', label: 'Jarvis' },
-    { path: '/semana', icon: '▤', label: 'Semana' },
+    { path: '/',          icon: '◎', label: 'Jarvis'    },
+    { path: '/semana',    icon: '▤', label: 'Semana'    },
+    { path: '/estudio',   icon: '✎', label: 'Estudio'   },
     { path: '/objetivos', icon: '◆', label: 'Objetivos' },
-    { path: '/calendar', icon: '▦', label: 'Agenda' },
-    { path: '/tasks', icon: '✓', label: 'Tareas' },
-    { path: '/habits', icon: '↺', label: 'Hábitos' },
-    { path: '/notes', icon: '◈', label: 'Notas' },
+    { path: '/calendar', icon: '▦', label: 'Agenda'   },
+    { path: '/tasks',    icon: '✓', label: 'Tareas'   },
+    { path: '/habits',   icon: '↺', label: 'Hábitos'  },
+    { path: '/notes',    icon: '◈', label: 'Notas'    },
     { path: '/readings', icon: '✦', label: 'Lecturas' },
   ];
 
   toggle() {
-    this.collapsed.update((v) => !v);
+    this.collapsed.update(v => !v);
     this.sidebarToggled.emit(!this.collapsed());
   }
 }

@@ -18,10 +18,12 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
 from ..services import (ai_service, bienestar_service, crecimiento_service, metricas, modes_service, music_service,
-                        actas_service, finanzas_atajos, identidad, pc_atajos, personas_service, dichos, actividades_gba, horario_atajos, registro_rapido, reunion_service,
+                        actas_service, finanzas_atajos, identidad, pc_atajos, personas_service, dichos, actividades_gba, horario_atajos, estudio_service, registro_rapido, reunion_service,
                         voz_service, agente_dev, errores, nextdns_service)
 
 from ..services import pc_puente
+from ..services import tarde_familia
+from ..services import agenda
 from ..services.seguridad import ROL
 
 router = APIRouter(prefix="/chat", tags=["chat"])
@@ -38,6 +40,8 @@ PIDE_PC = _re.compile(r"^(?:oye |hey )?(?:jarvis )?(?:abre|abreme|abrir|ejecuta|
                       r"haz commit|haz push|realiza la cuenta de cobro|anota en gba|gba\s*:)")
 
 ATAJOS = [
+    ("agenda", agenda.manejar),                 # recordatorios, tareas, actividades y eventos (+ respuestas «a las 10»)
+    ("tarde_familia", tarde_familia.manejar),   # «mañana en la tarde comparto con mi mamá» (va antes que personas)
     ("personas", personas_service.manejar),   # «gracias, Jarvis», invitados y familia (va primero)
     ("identidad", identidad.manejar),
     ("dichos", dichos.manejar),               # «guarda este dicho: …» · «dime un dicho»
@@ -46,6 +50,7 @@ ATAJOS = [
     ("agente", agente_dev.manejar),           # «pídele al agente que…» · botones Aplicar / Descartar (en el PC)
     ("errores", errores.manejar),             # «¿qué errores hubo hoy?» · «revisa los errores»
     ("celular", nextdns_service.manejar),     # «bloquea el celular por 2 horas» · «¿cómo está el celular?»
+    ("estudio", estudio_service.manejar),       # franjas («en esta franja voy a estudiar…»), Coursera, refuerzos
     ("bienestar", bienestar_service.manejar),
     ("registro", registro_rapido.manejar),
     ("pc", pc_atajos.manejar),

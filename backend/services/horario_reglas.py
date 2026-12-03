@@ -15,7 +15,7 @@ Prioridad cuando dos cosas compiten por el mismo rato:
   entre semana: estudio > ejercicio > hogar · fin de semana: hogar > estudio > ejercicio > espacios libres.
 """
 import asyncio
-from datetime import date
+from datetime import date, timedelta
 
 from . import planificador as pl
 from . import productividad_db as pdb
@@ -65,8 +65,14 @@ def prioridad(b: dict, fecha: date) -> int:
     return 20
 
 
+FRANJAS = ("trabajo", "cierre_estudio")     # Fase ESTUDIO: terminan a su hora aunque empiecen tarde
+
+
 def intervalo(b: dict) -> tuple[int, int]:
     ini = _m(b.get("inicio_real") or b["hora"]) if b.get("estado") == "iniciado" else _m(b["hora"])
+    if b.get("clave") in FRANJAS:
+        fin = _m(b["hora"]) + int(b.get("duracion") or 0)
+        return min(ini, fin), fin
     return ini, ini + int(b.get("duracion") or 0)
 
 
@@ -143,7 +149,11 @@ def cancelar(b: dict, motivo: str, justificado: bool, c: Cambios):
     if b.get("tipo") == "hueco":
         pdb.ejecutar("DELETE FROM bloques_dia WHERE id = ?", (b["id"],))
         return
-    c.textos.append(f"✖️ {b.get('emoji') or ''} {b['titulo']}: hoy ya no va ({motivo}).".replace("  ", " "))
+    dia = "hoy" if b.get("fecha") in (None, pdb.hoy().isoformat()) else \
+        ("mañana" if b["fecha"] == (pdb.hoy() + timedelta(days=1)).isoformat() else
+         "el " + ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"][
+             date.fromisoformat(b["fecha"]).weekday()])
+    c.textos.append(f"✖️ {b.get('emoji') or ''} {b['titulo']}: {dia} ya no va ({motivo}).".replace("  ", " "))
 
 
 def limpiar_huecos(fecha: date, a: int, z: int, c: Cambios, excluir: int | None = None):
@@ -323,6 +333,15 @@ def ordenar_dia(fecha: date | None = None, c: Cambios | None = None) -> list[str
         p0, p1 = prioridad(par[0], fecha), prioridad(par[1], fecha)
         gana, pierde = (par[0], par[1]) if (p0, -par[0]["id"]) >= (p1, -par[1]["id"]) else (par[1], par[0])
         gi, gf = intervalo(gana)
+        # Algo que arrancó tarde (o que Jarvis bloqueó solo) no se come lo fijo que sigue: se acorta hasta ahí
+        tarde, fijo_ = (par[0], par[1]) if par[0]["estado"] == "iniciado" else (par[1], par[0])
+        if tarde["estado"] == "iniciado" and fijo_["estado"] != "iniciado" and prioridad(fijo_, fecha) >= 70 \
+                and intervalo(tarde)[0] < intervalo(fijo_)[0] and tarde.get("clave") not in FRANJAS:
+            nueva = intervalo(fijo_)[0] - intervalo(tarde)[0]
+            if nueva >= 5:
+                pdb.ejecutar("UPDATE bloques_dia SET duracion = ? WHERE id = ?", (nueva, tarde["id"]))
+                c.ids.append(tarde["id"])
+                continue
         if pierde["estado"] == "iniciado" or prioridad(pierde, fecha) >= 80:
             if gana.get("tipo") == "evento" and pierde["estado"] != "iniciado":
                 cancelar(pierde, f"cancelado por «{gana['titulo'][:40]}»", True, c)

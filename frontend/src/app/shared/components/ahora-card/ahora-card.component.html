@@ -1,0 +1,158 @@
+@if (franja(); as f) {
+  <article
+    class="ahora"
+    [class.compacta]="compacta()"
+    [class.estudio]="esEstudio() || esCierre()"
+    [class.trabajo]="!esEstudio() && !esCierre()"
+  >
+    <header class="cab">
+      <span class="etiqueta">{{ enCurso() ? "Ahora" : "Próxima" }}</span>
+      <span class="titulo">{{ f.emoji }} {{ f.titulo }}</span>
+      <span class="rango">{{ rango() }}</span>
+    </header>
+
+    @if (esDescanso()) {
+      <p class="capitulo">☕ {{ datos()?.texto }}</p>
+    }
+    @if (enCurso() && !esDescanso() && guia(); as g) {
+      <div class="protocolo">
+        <span>{{ g.emoji }} {{ g.nombre }}</span>
+        @if (g.tipo === "trabajo_ia") {
+          <span class="niveles">
+            @for (n of ["A", "B", "C"]; track n) {
+              <button
+                [class.activo]="(g.nivel || 'B') === n"
+                (click)="nivel($any(n))"
+                [title]="
+                  n === 'A' ? 'Aprender' : n === 'B' ? 'Entender' : 'Trámite'
+                "
+              >
+                {{ n }}
+              </button>
+            }
+          </span>
+        }
+      </div>
+
+      @if (paso(); as p) {
+        <div class="paso">
+          <div class="paso-cab">
+            <span class="codigo">{{ p.codigo }}</span>
+            <span class="nombre">{{ p.nombre }}</span>
+            <span class="cuenta">{{ cuenta() }}</span>
+          </div>
+          <div class="barra">
+            <span [style.width.%]="progresoPaso()"></span>
+          </div>
+          @if (!compacta()) {
+            <p class="instruccion">{{ p.instruccion }}</p>
+          }
+        </div>
+      } @else if (g.terminado) {
+        <p class="tenue">Los pasos de la guía terminaron.</p>
+      }
+
+      <ol class="pasos">
+        @for (x of g.pasos; track x.codigo) {
+          <li [class]="x.estado" [title]="x.nombre + ' · ' + x.min + ' min'">
+            <span>{{ x.codigo }}</span>
+            @if (!compacta()) {
+              <small>{{ x.min }}′</small>
+            }
+          </li>
+        }
+      </ol>
+      @if (!compacta() && siguientes().length) {
+        <p class="despues">
+          Después:
+          @for (x of siguientes(); track x.codigo; let ultimo = $last) {
+            {{ x.codigo }} {{ x.nombre }}
+            @if (!ultimo) {
+              →
+            }
+          }
+        </p>
+      }
+    }
+
+    @if (esEstudio()) {
+      @if (datos()?.capitulo; as c) {
+        <p class="capitulo" [title]="c.modulo + ' → ' + c.bloque">
+          📘 {{ c.modulo }} → {{ c.bloque }}
+          @if (c.avance) {
+            <em> ({{ c.avance }})</em>
+          }
+        </p>
+      }
+      @if (!compacta() && items().length > 1) {
+        <p class="tenue">En esta franja:</p>
+        <ul class="items">
+          @for (i of items(); track i.id) {
+            <li [class.hecho]="i.hecho">
+              {{ i.hecho ? "✓ " : "" }}{{ i.modulo }} → {{ i.bloque }}
+              @if (i.de) {
+                (sesión {{ i.sesion }}/{{ i.de }})
+              }
+              · ~{{ i.min }} min
+            </li>
+          }
+        </ul>
+      }
+      @if (!compacta() && enlaces().length) {
+        <a class="enlace" [href]="enlaces()[0]" target="_blank" rel="noopener"
+          >Abrir el curso ↗</a
+        >
+      }
+    } @else if (!esCierre() && !esDescanso() && f.proyecto) {
+      <p class="capitulo">💼 Proyecto: {{ f.proyecto }}</p>
+    }
+
+    @if (enCurso() && !esDescanso()) {
+      <div class="acciones">
+        <button
+          (click)="siguiente()"
+          [disabled]="ocupado()"
+          title="Siguiente paso"
+        >
+          ⏭️ {{ compacta() ? "Paso" : "Siguiente paso" }}
+        </button>
+        @if (esEstudio()) {
+          <button
+            class="ok"
+            (click)="termine()"
+            [disabled]="ocupado()"
+            title="Terminé el capítulo"
+          >
+            ✅ {{ compacta() ? "Terminé" : "Terminé el capítulo" }}
+          </button>
+          <button
+            (click)="pidiendoAvance.set(!pidiendoAvance())"
+            [disabled]="ocupado()"
+            title="Avancé hasta…"
+          >
+            📍 {{ compacta() ? "Avancé…" : "Avancé hasta…" }}
+          </button>
+        } @else if (!esCierre()) {
+          <button class="ok" (click)="terminarTrabajo()" [disabled]="ocupado()">
+            ✅ Terminé
+          </button>
+        }
+      </div>
+      @if (pidiendoAvance()) {
+        <form class="avance" (submit)="$event.preventDefault(); enviarAvance()">
+          <input
+            [(ngModel)]="textoAvance"
+            name="avance"
+            placeholder="Lección, número o capítulo (ej. «lección 3»)"
+            autofocus
+          />
+          <button type="submit" class="ok">Anotar</button>
+        </form>
+      }
+    }
+
+    @if (mensaje()) {
+      <p class="mensaje">{{ mensaje() }}</p>
+    }
+  </article>
+}

@@ -182,7 +182,8 @@ def _corta(b: dict) -> int:
 # ════════════════════════════════════════════════════════════
 
 # Rutina y comidas: sin avisos (solo aparecen en el horario). La cicla sí avisa.
-SILENCIOSOS = {"desayuno", "ducha", "biblia", "almuerzo_comer", "revision", "plan_semanal"}
+SILENCIOSOS = {"desayuno", "ducha", "biblia", "almuerzo_comer", "revision", "plan_semanal",
+               "recall"}           # el recall lo anuncia el mensaje de las 7:45 a. m. (Fase ESTUDIO)
 # Actividades con alerta de procrastinación (10 min sin empezar → aviso · 25 min → bloqueo automático)
 CON_ALERTA = {"ingles", "datacamp", "versatil", "gimnasio", "cicla_trote", "trabajo", "almuerzo", "aseo_sencillo",
               "aseo_general"}
@@ -210,7 +211,7 @@ def modo_para(b: dict) -> str | None:
     if es_ajedrez(b):
         return "ajedrez"
     if b.get("clave") == "trabajo":
-        return "trabajo"
+        return "estudio" if b.get("franja_tipo") == "estudio" else "trabajo"
     return b.get("modo")
 
 
@@ -348,7 +349,7 @@ async def _enviar_avisos(avisos: list[dict], ahora: datetime):
                 "pueda, cuénteme en un mensaje qué ha hecho y qué sigue, y yo acomodo el horario.")
     if len(avisos) == 1:
         a = avisos[0]
-        await _avisar(a["texto"] + cola, a["botones"], tipo=a["tipo"])
+        await _avisar(a["texto"] + a.get("que", "") + cola, a["botones"], tipo=a["tipo"])
         return
     lineas = "\n".join(f"• {a['linea']}" for a in avisos)
     botones = [[_b(f"▶️ {a['b']['titulo'][:22]}", a["b"]["id"], "empezar"), _b("🔄 Mover", a["b"]["id"], "mover")]
@@ -361,6 +362,7 @@ async def _enviar_avisos(avisos: list[dict], ahora: datetime):
 async def revisar():
     ahora = pdb.ahora()
     from . import modes_service
+    from . import planificador as plan_
     modo_activo = modes_service.estado()
 
     await _ofrecer_grabar_reunion(ahora)
@@ -383,7 +385,11 @@ async def revisar():
         inicio = _dt(ahora.date(), b["hora"])
         fin = inicio + timedelta(minutes=max(b["duracion"], 15))
         clave = b.get("clave") or ""
-        if clave in SILENCIOSOS:
+        if clave in SILENCIOSOS or b.get("franja_tipo") == "descanso":
+            continue
+        # Fin de semana y festivos (días de descanso): solo lo fijo avisa, una vez y suave; lo demás, en silencio
+        tranquilo = clave not in ESPECIALES and plan_.dia_tranquilo(ahora.date())
+        if tranquilo and not (clave in plan_.FIJOS_FINDE or (b.get("tipo") == "evento" and clave != "tarde_familia")):
             continue
         # Ocupado (reunión, otra actividad en marcha): no se avisa. Solo se corre lo que empieza DURANTE lo que
         # lo ocupa y aún está en su hora (nunca lo que ya pasó ni lo que ya se le avisó y no respondió).
@@ -396,7 +402,7 @@ async def revisar():
                 continue
 
         # Aviso 5 minutos antes (solo bloques con actividad, no anclas de sistema)
-        if (clave not in SIN_PREAVISO and not b.get("preaviso") and b["avisos"] == 0
+        if (clave not in SIN_PREAVISO and not b.get("preaviso") and b["avisos"] == 0 and not tranquilo
                 and inicio - timedelta(minutes=PREAVISO_MIN) <= ahora < inicio):
             _actualizar(b["id"], preaviso=1)
             preavisos.append(b)
@@ -410,10 +416,19 @@ async def revisar():
 
         # ¿Ya está en un modo compatible? Entonces cuenta como iniciado
         modo_b = modo_para(b)
-        if modo_activo.get("activo") and modo_b and modo_activo.get("id") == modo_b:
+        otra_franja = b.get("clave") == "trabajo" and (modes_service._activo or {}).get("bloque_dia_id") not in (None, b["id"])
+        if modo_activo.get("activo") and modo_b and modo_activo.get("id") == modo_b and not otra_franja:
             _actualizar(b["id"], estado="iniciado", inicio_real=_hhmm(ahora))
             continue
 
+        if tranquilo:                                 # lo fijo del fin de semana: un aviso suave y ya
+            if b["avisos"] == 0 and not en_silencio(ahora):
+                _actualizar(b["id"], avisos=2)
+                avisos.append({"b": b, "tipo": "bloque", "botones": botones_inicio(b["id"]), "que": "",
+                               "linea": f"{_h12(b['hora'])} {b.get('emoji') or ''} {b['titulo']}",
+                               "texto": f"🌿 {_h12(b['hora'])}: {b.get('emoji') or ''} {b['titulo']}. "
+                                        "Cuando esté listo, señor."})
+            continue
         if es_ajedrez(b) and b["avisos"] == 0 and ahora >= inicio and modo_activo.get("id") != "ajedrez":
             restante = max(15, int((fin - ahora).total_seconds() // 60))
             await _iniciar(b, restante, "horario")     # YouTube habilitado para ajedrez; el tiempo cuenta solo si confirma
@@ -432,7 +447,24 @@ async def revisar():
             extra = " (segunda vez que lo movemos, ¡ahora sí!)" if b["posposiciones"] >= 2 else ""
             tarde = ahora >= inicio + timedelta(minutes=PREAVISO_MIN)
             fin_txt = _hhmm(inicio + timedelta(minutes=int(b["duracion"])))
-            avisos.append({"b": b, "tipo": "bloque", "botones": botones_inicio(b["id"]),
+            que = f"\n📋 {b['descripcion']}" if b.get("descripcion") else ""
+            try:
+                from . import estudio_guia
+                que += estudio_guia.linea_aviso(b)
+            except Exception:
+                pass
+            ofrece = None
+            try:                                       # 12 m.: ¿bloque o descanso antes del almuerzo?
+                from . import estudio_franjas
+                ofrece = None if tarde else estudio_franjas.oferta_descanso(b)
+            except Exception as e:
+                print(f"⚠️ Descanso antes del almuerzo: {e!r}")
+            if ofrece:
+                avisos.append({"b": b, "tipo": "bloque", "botones": ofrece["botones"], "que": "",
+                               "linea": f"{_h12(b['hora'])} {b.get('emoji') or ''} {b['titulo']} ({b['duracion']} min)",
+                               "texto": ofrece["texto"]})
+                continue
+            avisos.append({"b": b, "tipo": "bloque", "botones": botones_inicio(b["id"]), "que": que,
                            "linea": f"{_h12(b['hora'])} {b.get('emoji') or ''} {b['titulo']} ({b['duracion']} min)",
                            "texto": (f"🕗 Señor, desde las {_h12(b['hora'])} tocaba {b.get('emoji') or ''} {b['titulo']} "
                                      f"(hasta las {_h12(fin_txt)}). ¿Arrancamos con lo que queda? (o dígame «comenzaré "
@@ -470,6 +502,16 @@ async def revisar():
     await _enviar_avisos(avisos, ahora)
 
     await _vigilar_distracciones(ahora)
+    try:                                       # Fase ESTUDIO: guía de microbloques de la franja en curso
+        from . import estudio_guia
+        await estudio_guia.tic(ahora)
+    except Exception as e:
+        print(f"⚠️ Guía de la franja: {e!r}")
+    try:                                       # recordatorios y tareas con hora · preguntas sin respuesta
+        from . import agenda
+        await agenda.tic(ahora)
+    except Exception as e:
+        print(f"⚠️ Agenda: {e!r}")
 
 
 async def _cortar_modo_si_toca(bloques: list[dict], ahora: datetime, modo: dict) -> bool:
@@ -526,7 +568,8 @@ async def _vigilar_distracciones(ahora: datetime):
     actual = None
     for b in bloques_de(ahora.date()):
         if b.get("clave") not in ("ingles", "datacamp", "versatil", "trabajo") or b["estado"] in ("hecho", "omitido",
-                                                                                                    "reemplazado"):
+                                                                                                    "reemplazado") \
+                or b.get("franja_tipo") == "descanso":
             continue
         ini = _dt(ahora.date(), b["hora"])
         if ini <= ahora < ini + timedelta(minutes=b["duracion"]):

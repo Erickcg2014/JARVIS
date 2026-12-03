@@ -158,10 +158,29 @@ async def comenzar(que: str, minutos: int | None = None, crear: bool = True) -> 
     clave = ed.clave_de(que)
     candidatos = pdb.filas("SELECT * FROM bloques_dia WHERE fecha = ? AND estado IN ('pendiente', 'reprogramado', "
                            "'pospuesto') AND tipo NOT IN ('lista', 'reunion') ORDER BY hora", (hoy.isoformat(),))
-    if clave:
-        candidatos = [c for c in candidatos if c["clave"] == clave]
+    # Fase ESTUDIO: si ahora (±30 min) hay una franja de estudio de eso («comenzaré con DataCamp»), es esa
+    t = norm(que)
+    franja = [c for c in candidatos if c["clave"] == "trabajo" and c.get("franja_tipo") == "estudio"
+              and abs(pl._m(c["hora"]) - ahora_m) <= 30
+              and (norm(c["titulo"]).split(" ")[0] in t or clave == "datacamp" and "datacamp" in norm(c["titulo"])
+                   or re.search(r"\bestudi", t))]
+    if not franja:                                    # ¿ya está en marcha esa franja?
+        corriendo = [c for c in pdb.filas("SELECT * FROM bloques_dia WHERE fecha = ? AND clave = 'trabajo' AND "
+                                          "estado = 'iniciado' AND franja_tipo = 'estudio'", (hoy.isoformat(),))
+                     if pl._m(c["hora"]) <= ahora_m < pl._m(c["hora"]) + int(c["duracion"])
+                     and (norm(c["titulo"]).split(" ")[0] in t or re.search(r"\bestudi", t)
+                          or clave == "datacamp" and "datacamp" in norm(c["titulo"]))]
+        if corriendo:
+            c = corriendo[0]
+            return {"respuesta": f"▶️ {c['titulo']} ya está en marcha, señor (franja de {pl.h12(c['hora'])}). "
+                                 "«¿En qué paso voy?» le dice el microbloque.", "accion": None}
+    if franja:
+        candidatos = franja
+    elif clave:
+        candidatos = [c for c in candidatos if c["clave"] == clave
+                      and not (clave == "trabajo" and c.get("franja_tipo") == "estudio")] or \
+            [c for c in candidatos if c["clave"] == clave]
     else:
-        t = norm(que)
         candidatos = [c for c in candidatos if norm(c["titulo"]) in t or t in norm(c["titulo"])]
     b = min(candidatos, key=lambda c: abs(pl._m(c["hora"]) - ahora_m)) if candidatos else None
     if metricas.es_prueba():
@@ -170,7 +189,8 @@ async def comenzar(que: str, minutos: int | None = None, crear: bool = True) -> 
         dur = minutos or (b["duracion"] if b else None)
         extra = f" ({pl.duracion_txt(dur)})" if dur else ""
         return {"respuesta": f"🧪 Arrancaría {nombre}{extra}.", "accion": None}
-    confirma = _confirmar_si_es_la_sesion(que, clave)
+    confirma = None if franja and (modes_service_activo_id() not in (None, franja[0]["id"])) \
+        else _confirmar_si_es_la_sesion(que, clave)
     if confirma:
         return confirma
     if not b:
@@ -182,6 +202,9 @@ async def comenzar(que: str, minutos: int | None = None, crear: bool = True) -> 
         r = ed.agregar(hoy, ahora.strftime("%H:%M"), dur, nombre, clave, forzar=True)   # ya lo está haciendo
         b = pdb.fila("SELECT * FROM bloques_dia WHERE id = ?", (r["id"],))
     dur = minutos or b["duracion"]
+    if b.get("clave") in ("trabajo", "cierre_estudio") and not minutos:     # la franja termina a su hora
+        fin_f = pl._m(b["hora"]) + int(b["duracion"])
+        dur = max(5, min(int(b["duracion"]), fin_f - ahora_m))
     pdb.ejecutar("UPDATE bloques_dia SET estado = 'iniciado', inicio_real = ?, hora_real = ?, verificado = "
                  "CASE WHEN COALESCE(verificado, '') = '' THEN 'si' ELSE verificado END WHERE id = ?",
                  (ahora.strftime("%H:%M"), ahora.strftime("%H:%M"), b["id"]))
@@ -214,6 +237,11 @@ def _hora_evento(h: str, mi: str | None, p: str | None) -> int | None:
     return h_ * 60 + m_
 
 
+def modes_service_activo_id() -> int | None:
+    from . import modes_service
+    return (modes_service._activo or {}).get("bloque_dia_id")
+
+
 def _confirmar_si_es_la_sesion(que: str, clave: str | None) -> dict | None:
     """Si ya hay un modo corriendo para ese bloque, «comenzaré con …» no lo reinicia ni duplica el bloque:
     si lo activó Jarvis solo, es la confirmación (desde ahora el tiempo cuenta); si ya contaba, se lo dice."""
@@ -222,9 +250,13 @@ def _confirmar_si_es_la_sesion(que: str, clave: str | None) -> dict | None:
     if not s or not s.get("bloque_dia_id"):
         return None
     bs = pdb.fila("SELECT * FROM bloques_dia WHERE id = ?", (s["bloque_dia_id"],))
-    if not bs:
+    if not bs or bs["fecha"] != pdb.hoy().isoformat():
+        return None                       # sesión vieja (de otro día): no es la que está pidiendo
+    if (modes_service.estado().get("restante_total_seg") or 0) <= 0:
         return None
     t = norm(que)
+    if clave == "trabajo" and bs.get("franja_tipo") == "estudio":
+        return None                       # pide trabajo y lo que corre es una franja de estudio: son distintas
     if ((clave and bs["clave"] == clave) or (t and (t in norm(bs["titulo"]) or norm(bs["titulo"]) in t))
             or (horario_service.es_ajedrez(bs) and "ajedrez" in t)):
         return modes_service.confirmar()

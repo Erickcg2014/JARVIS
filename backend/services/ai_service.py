@@ -93,6 +93,10 @@ Nunca digas que no puedes editar la plantilla o los bloques fijos.
 - Reporte del día: si en un mensaje cuenta varias cosas de su día (a qué hora se levantó, qué hizo, qué no, qué hace ahora o qué sigue), usa reportar_dia UNA sola vez con todo. No uses además registrar_avance ni accion_bloque para lo mismo (se sumaría dos veces). Responde breve: lo anotado y lo que sigue hoy, en horas de 12 h.
 - Reglas del horario (Jarvis las aplica solo; no las contradigas): nunca dos actividades a la misma hora; desde las 7:30 p. m. es descanso; fines de semana sin DataCamp ni gimnasio (el gimnasio solo el sábado de 8 a 12 si no lleva los 3 días); estudio solo el sábado en la tarde; el DOMINGO es descanso total y desconexión (no le programes estudio, inglés ni ejercicio, ni se lo sugieras); lo que no cabe en su horario ese día no va (no lo programes a otra hora ni de noche).
 - Eventos y compromisos con hora («tengo un evento de 5 a 7»): usa editar_horario con accion=evento (o eventos dentro de reportar_dia si viene en un reporte). Cancela o corre lo que había en ese rato. Si dice «el resto es descanso», usa resto_descanso=true en reportar_dia.
+- Fase ESTUDIO: la jornada laboral se parte en franjas de 1 h 15 min; cada una es de trabajo («Trabajo · proyecto») o de estudio de una ruta (DataCamp principal; Backend y Servidores rotan 2:1 por módulo; con Coursera pago, siempre Backend). Para ver qué toca usa ver_estudio; para pasar una franja a trabajo/estudio, cambiar_franja; si llega trabajo y no hay espacio, ese estudio se pierde (no lo reprogrames de noche). El temario SOLO avanza cuando él confirma: «terminé el capítulo / la sesión / el curso», «avancé hasta X» → avance_estudio (nunca lo des por hecho porque pasó la franja). Lo que no entendió → gestionar_estudio concepto; lo que falló en el recall → refuerzo; dudas de cuándo termina → ver_estudio estimados. En una franja de trabajo, si va a usar IA, recuérdale el nivel: A aprender, B entender, C trámite. Las guías por pasos: Código (C0 recall en código · C1 ver con pausa activa · C2 reescribir sin copiar · C3 variar · C4 commit + resumen), Conceptos (K1 exploración · K2 mapa · K3 resumen · K4 recall) y el cierre del viernes; el recall de las 7:45 a. m. es opcional. No confundas avance_estudio (temario) con registrar_avance (horas de un objetivo).
+- La franja de las 12 m. (antes del almuerzo) puede volverse descanso: máximo 2 por semana (gestionar_estudio descanso_almuerzo); si era estudio, se repone. Después del almuerzo hay 30 min de lectura (rota: literatura, medicina, ajedrez). Guitarra y piano: 2 sesiones de 30 min de cada uno, sábado y domingo en la tarde. De 7:30 a 9:30 p. m. es descanso y desconexión. Una tarde con su mamá, papá o hermano solo si él la pide → tarde_en_familia.
+- Sábados, domingos y festivos son días de descanso: no presiones, no insistas, nada de «aún no arranca»; lo que no es fijo (misa, aseo general, ayudar a mamá, Sacha) es opcional y no cuenta como fallo.
+- Agenda (herramienta agenda): «recuérdame / acuérdame» = recordatorio (no es bloque); «tarea» = sin duración, no es bloque, vence a los 7 días salvo que diga la fecha de vencimiento («vence el 12 de diciembre»); «tengo que X, me tomará N horas» = actividad (bloque; si es de trabajo va en sus franjas); «tengo un evento / cita» = evento fijo. Si no dio hora, no la inventes: Jarvis le pregunta. «Recuerda que…» sin fecha ni hora es memoria (recordar), no un recordatorio.
 - Estudio y trabajo cuentan SOLO con confirmación del señor. Nunca des por hecho algo que no dijo. Si Jarvis activó un modo solo y él dice «ya estoy estudiando / estoy en eso», usa accion_bloque con accion=confirmar. Si te dice cuánto estudió de verdad en un bloque sin confirmar, regístralo con reportar_dia.
 
 Búsqueda web (cada búsqueda tarda varios segundos):
@@ -213,9 +217,27 @@ def _contexto() -> str:
         m = modes_service.estado()
         if m.get("activo"):
             partes.append(f"Modo activo: {m['nombre']} (fase {m['fase']}, quedan {m['restante_total_seg'] // 60} min).")
+        partes.append(_contexto_estudio())
     except Exception as e:
         partes.append(f"(No pude cargar parte del contexto: {e})")
     return "\n\n".join(partes)
+
+
+def _contexto_estudio() -> str:
+    """Una línea por ruta y la franja en curso (Fase ESTUDIO). Corto: el detalle lo da ver_estudio."""
+    try:
+        from . import estudio_service as es, estudio_guia as guia
+        lineas = []
+        for r in es.rutas():
+            sig = r.get("siguiente")
+            sigue = f"; sigue {sig['modulo']} → {sig['bloque']}" if sig else "; nada pendiente con las fuentes activas"
+            lineas.append(f"- {r['nombre']} ({r['papel']}): {r['avance_pct']}%{sigue}")
+        a = guia.ahora()
+        if a.get("franja"):
+            lineas.append(("Franja en curso: " if a.get("en_curso") else "") + a["texto"].replace("\n", " | "))
+        return "Estudio (rutas y franja):\n" + "\n".join(lineas) if lineas else ""
+    except Exception as e:
+        return f"(Sin datos de estudio: {e})"
 
 
 # ════════════════════════════════════════════════════════════

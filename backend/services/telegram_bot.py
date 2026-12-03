@@ -8,6 +8,7 @@ Variables en .env (raíz del proyecto):
     TELEGRAM_TOKEN=123456:ABC...      ← lo da @BotFather
     TELEGRAM_CHAT_ID=123456789        ← tu chat (el bot te lo dice con /start)
 """
+import asyncio
 import os
 import re
 import logging
@@ -651,8 +652,15 @@ async def on_voice(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     msg = update.effective_message
     archivo = msg.audio or msg.document or msg.voice
     pie = (msg.caption or "").lower()
-    if not archivo or "acta" not in pie:
-        await _reply(update, "🎙️ Si es una reunión, reenvíemela con la palabra «acta» en el texto y le hago el acta.")
+    if not archivo:
+        return
+    if "acta" not in pie:                        # nota de voz → cola; se transcribe en el PC (Fase ESTUDIO, etapa 6)
+        from . import notas_voz
+        f = await archivo.get_file()
+        datos = bytes(await f.download_as_bytearray())
+        nombre = getattr(archivo, "file_name", None) or "nota.ogg"
+        await _reply(update, notas_voz.encolar(datos, nombre, msg.caption or ""))
+        asyncio.get_running_loop().create_task(notas_voz.procesar_cola())
         return
     if (archivo.file_size or 0) > 20 * 1024 * 1024:
         await _reply(update, "⚠️ Telegram solo me deja bajar archivos de hasta 20 MB. Póngalo en la carpeta "
@@ -667,6 +675,142 @@ async def on_voice(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     await f.download_to_drive(str(destino))
     titulo = re.sub(r"(?i)\bacta\b[:\s-]*", "", msg.caption or "").strip() or None
     await _reply(update, actas_service.iniciar(destino, titulo, origen="telegram"))
+
+
+async def procesar_texto_de_voz(texto: str) -> bool:
+    """Una nota de voz recién transcrita se procesa como si el señor la hubiera escrito."""
+    if not (_app and OWNER_CHAT_ID):
+        return False
+    r = await _chat_full(int(OWNER_CHAT_ID), texto)
+    accion = r.get("accion") or {}
+    botones = accion.get("botones") if accion.get("tipo") == "botones" else None
+    await send_to_owner(f"🎙️ «{texto}»\n\n{r['respuesta']}", botones)
+    return True
+
+
+async def on_voz_button(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    """Nota de voz transcrita tarde: 💬 procesar · 📓 bitácora · ❓ concepto · 🗂️ guardar."""
+    q = update.callback_query
+    if not _is_owner(update):
+        await q.answer("⛔ Privado"); return
+    await q.answer()
+    _, que, nid = q.data.split(":")
+    try:
+        if que == "msg":
+            n = await _api("GET", f"/estudio/voz/{nid}")
+            await _api("POST", f"/estudio/voz/{nid}/ok")
+            r = await _chat_full(q.message.chat_id, n["texto"])
+            await q.message.reply_text(r["respuesta"], reply_markup=_teclado((r.get("accion") or {}).get("botones"))
+                                       if (r.get("accion") or {}).get("tipo") == "botones" else None)
+        else:
+            r = await _api("POST", f"/estudio/voz/{nid}/{que}")
+            await q.message.reply_text(r["texto"])
+    except httpx.HTTPStatusError as e:
+        await q.message.reply_text(f"⚠️ {_detalle(e)}")
+
+
+async def on_familia_button(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    """Tarde en familia: «➕ DataCamp el sábado» (reponer en el día de descanso) · «No, gracias»."""
+    q = update.callback_query
+    if not _is_owner(update):
+        await q.answer("⛔ Privado"); return
+    await q.answer()
+    if q.data == "fam:no":
+        await q.message.reply_text("Perfecto, señor. Descanse y disfrute. 🌿")
+        return
+    from . import tarde_familia
+    await q.message.reply_text(tarde_familia.reponer(int(q.data.split(":")[1])))
+
+
+async def on_agenda_button(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    """Recordatorios, tareas, actividades y eventos (agl/agx/agp/agm/agh/agd/ags/agn/agr/ago/agy/agz)."""
+    q = update.callback_query
+    if not _is_owner(update):
+        await q.answer("⛔ Privado"); return
+    await q.answer()
+    from . import agenda
+    r = agenda.boton(q.data)
+    await q.message.reply_text(r["texto"], reply_markup=_teclado(r.get("botones")) if r.get("botones") else None)
+
+
+async def on_csv(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    """Un CSV de ruta de estudio: vista previa y botón «Aplicar» (Fase ESTUDIO).
+    El texto del mensaje, si lo hay, es el nombre de la ruta (para CSV sin columna «plan»)."""
+    if not await _guard(update): return
+    msg = update.effective_message
+    doc = msg.document
+    if (doc.file_size or 0) > 5 * 1024 * 1024:
+        await _reply(update, "⚠️ El CSV pesa más de 5 MB; divídalo en partes, señor.")
+        return
+    f = await doc.get_file()
+    datos = bytes(await f.download_as_bytearray())
+    try:
+        texto = datos.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        texto = datos.decode("latin-1")
+    ruta = (msg.caption or "").strip() or None
+    try:
+        r = await _api("POST", "/estudio/importar/pendiente", json={"texto": texto, "ruta": ruta})
+    except httpx.HTTPStatusError as e:
+        await _reply(update, f"⚠️ No pude leer el CSV: {_detalle(e)}")
+        return
+    await msg.reply_text(r["texto"] + "\n\n¿Lo aplico?", reply_markup=InlineKeyboardMarkup([[
+        InlineKeyboardButton("✅ Aplicar", callback_data="est:aplicar"),
+        InlineKeyboardButton("✖️ Cancelar", callback_data="est:cancelar")]]))
+
+
+async def on_estudio_button(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    if not _is_owner(update):
+        await q.answer("⛔ Privado"); return
+    await q.answer()
+    if q.data == "est:cancelar":
+        await q.edit_message_text("Listo, no apliqué el CSV.")
+        return
+    if q.data != "est:aplicar":                       # Etapas 2 y 3: recall, refuerzos y franjas
+        partes = q.data.split(":")
+        try:
+            if partes[1] in ("ok", "saltar", "fallo"):
+                r = await _api("POST", f"/estudio/recall/{partes[1]}")
+            elif partes[1] == "ref":
+                r = await _api("POST", f"/estudio/refuerzos/{partes[2]}/hecho")
+            elif partes[1] == "desc":                 # ☕ descanso antes del almuerzo
+                r = await _api("POST", f"/estudio/franjas/{partes[2]}/descanso")
+            else:                                     # est:fr:<id>:trabajo|estudio
+                r = await _api("POST", f"/estudio/franjas/{partes[2]}", json={"tipo": partes[3]})
+            await q.message.reply_text(r["texto"])
+        except httpx.HTTPStatusError as e:
+            await q.message.reply_text(f"⚠️ {_detalle(e)}")
+        return
+    try:
+        r = await _api("POST", "/estudio/importar/confirmar")
+        await q.edit_message_text(r["texto"])
+    except httpx.HTTPStatusError as e:
+        await q.edit_message_text(f"⚠️ {_detalle(e)}")
+
+
+async def on_guia_button(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    """Guía de la franja (Fase ESTUDIO, etapa 4): ⏭️ siguiente paso · nivel A/B/C."""
+    q = update.callback_query
+    if not _is_owner(update):
+        await q.answer("⛔ Privado"); return
+    await q.answer()
+    partes = q.data.split(":")
+    if partes[1] == "av":
+        await q.message.reply_text("Escríbame hasta dónde llegó, señor: «avancé hasta …» (una lección o un capítulo).")
+        return
+    try:
+        if partes[1] == "sig":
+            r = await _api("POST", f"/estudio/franjas/{partes[2]}/siguiente")
+        elif partes[1] == "term":
+            r = await _api("POST", f"/estudio/franjas/{partes[2]}/termine", json={"unidad": "capitulo"})
+        elif partes[1] == "fin":
+            r = await _api("POST", f"/estudio/franjas/{partes[2]}/terminar")
+        else:
+            r = await _api("POST", f"/estudio/franjas/{partes[2]}/nivel", json={"nivel": partes[3]})
+        await q.message.reply_text(r["texto"])
+    except httpx.HTTPStatusError as e:
+        await q.message.reply_text(f"⚠️ {_detalle(e)}")
 
 
 async def cmd_verificar(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
@@ -813,6 +957,12 @@ async def start_bot():
     _app.add_handler(CommandHandler("semana", cmd_semana))
     _app.add_handler(CommandHandler("armar", cmd_armar))
     _app.add_handler(MessageHandler(filters.VOICE | filters.AUDIO | filters.Document.AUDIO, on_voice))
+    _app.add_handler(MessageHandler(filters.Document.FileExtension("csv"), on_csv))
+    _app.add_handler(CallbackQueryHandler(on_agenda_button, pattern=r"^ag[a-z]:\d+(?::[\w-]+)?$"))
+    _app.add_handler(CallbackQueryHandler(on_familia_button, pattern=r"^fam:(no|\d+)$"))
+    _app.add_handler(CallbackQueryHandler(on_voz_button, pattern=r"^voz:(msg|bit|con|ok):\d+$"))
+    _app.add_handler(CallbackQueryHandler(on_guia_button, pattern=r"^guia:((sig|term|av|fin):\d+|niv:\d+:[ABC])$"))
+    _app.add_handler(CallbackQueryHandler(on_estudio_button, pattern=r"^est:(aplicar|cancelar|ok|saltar|fallo|ref:\d+|desc:\d+|fr:\d+:(trabajo|estudio))$"))
     _app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text))
     _app.add_error_handler(on_error)
 

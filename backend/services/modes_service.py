@@ -122,6 +122,10 @@ def _plan(modo: dict, minutos: int | None) -> list[dict]:
                 largo = i % 4 == 0
                 fases.append({"tipo": "descanso_largo" if largo else "descanso",
                               "min": pomo["descanso_largo"] if largo else pomo["descanso"]})
+        if minutos:                               # no pasarse del tiempo pedido (p. ej. la franja de 1 h 15 min)
+            sobra = sum(f["min"] for f in fases) - int(minutos)
+            if sobra > 0 and fases[-1]["min"] - sobra >= 5:
+                fases[-1]["min"] -= sobra
         return fases
     return [{"tipo": "bloque", "min": minutos or modo.get("duracion", 60)}]
 

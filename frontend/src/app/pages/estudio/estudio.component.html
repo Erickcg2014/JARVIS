@@ -1,0 +1,452 @@
+<div class="estudio">
+  @if (mensaje()) {
+    <div class="flash">{{ mensaje() }}</div>
+  }
+
+  <header class="head">
+    <h2 class="page-title">Plan de estudio</h2>
+    <div class="niveles" title="Franjas de estudio por semana">
+      @for (n of niveles; track n.id) {
+        <button
+          [class.activo]="intensidad() === n.id"
+          (click)="ponerIntensidad(n.id)"
+        >
+          {{ n.nombre }} <small>{{ n.franjas }}</small>
+        </button>
+      }
+    </div>
+  </header>
+
+  @if (cargando()) {
+    <p class="tenue">Cargando su plan de estudio…</p>
+  } @else {
+    <app-ahora-card />
+
+    <!-- Franjas de hoy -->
+    <section class="tarjeta">
+      <div class="sec-head">
+        <h3>🕘 Franjas de hoy</h3>
+        <span class="chip"
+          >{{ franjasEstudio() }} de estudio ·
+          {{ franjas().length - franjasEstudio() }} de trabajo</span
+        >
+      </div>
+      @if (!franjas().length) {
+        <p class="tenue">Hoy no hay franjas de trabajo o estudio.</p>
+      }
+      <ul class="franjas">
+        @for (f of franjas(); track f.id) {
+          <li
+            [class.estudio]="f.franja_tipo === 'estudio'"
+            [class.pasada]="['hecho', 'omitido'].includes(f.estado)"
+          >
+            <span class="hora"
+              >{{ h12(f.hora) }}<small>{{ f.duracion }} min</small></span
+            >
+            <div class="cuerpo">
+              <strong>{{ f.emoji }} {{ f.titulo }}</strong>
+              @if (f.franja_tipo === "estudio" && f.descripcion) {
+                <ul class="desc">
+                  @for (l of f.descripcion.split("\n"); track $index) {
+                    @if (l.trim().startsWith("•")) {
+                      <li>{{ l.trim().slice(2) }}</li>
+                    }
+                  }
+                </ul>
+              }
+            </div>
+            @if (
+              ["pendiente", "pospuesto", "reprogramado", "iniciado"].includes(
+                f.estado
+              )
+            ) {
+              <div class="selector">
+                <select
+                  #sel
+                  (change)="
+                    sel.value === 'descanso'
+                      ? cambiarFranja(f, 'descanso')
+                      : sel.value === 'trabajo'
+                        ? cambiarFranja(f, 'trabajo')
+                        : sel.value.startsWith('p:')
+                          ? cambiarFranja(
+                              f,
+                              'trabajo',
+                              undefined,
+                              sel.value.slice(2)
+                            )
+                          : cambiarFranja(f, 'estudio', sel.value.slice(2))
+                  "
+                >
+                  <option
+                    value="trabajo"
+                    [selected]="
+                      f.franja_tipo === 'trabajo' ||
+                      (f.franja_tipo === '' && !f.proyecto)
+                    "
+                  >
+                    💼 Trabajo
+                  </option>
+                  @for (p of proyectos(); track p) {
+                    <option [value]="'p:' + p" [selected]="f.proyecto === p">
+                      💼 {{ p }}
+                    </option>
+                  }
+                  @if (
+                    f.pre_almuerzo &&
+                    (descansos() > 0 || f.franja_tipo === "descanso")
+                  ) {
+                    <option
+                      value="descanso"
+                      [selected]="f.franja_tipo === 'descanso'"
+                    >
+                      ☕ Descanso antes del almuerzo ({{ descansos() }} esta
+                      semana)
+                    </option>
+                  }
+                  @for (r of rutas(); track r.id) {
+                    <option
+                      [value]="'r:' + r.nombre"
+                      [selected]="
+                        f.franja_tipo === 'estudio' && f.ruta_id === r.id
+                      "
+                    >
+                      📘 {{ r.nombre }}
+                    </option>
+                  }
+                </select>
+              </div>
+            } @else {
+              <span class="chip">{{ f.estado }}</span>
+            }
+          </li>
+        }
+      </ul>
+    </section>
+
+    <!-- Rutas -->
+    <section class="rutas">
+      <div class="sec-head">
+        <h3>🧭 Rutas</h3>
+        <label class="check"
+          ><input
+            type="checkbox"
+            [checked]="soloPendientes()"
+            (change)="soloPendientes.set(!soloPendientes())"
+          />
+          Solo pendientes</label
+        >
+      </div>
+      @for (r of rutas(); track r.id) {
+        <article
+          class="ruta tarjeta"
+          [style.--color]="r.color || 'var(--accent)'"
+        >
+          <header (click)="alternarRuta(r.id)">
+            <div class="ruta-titulo">
+              <strong>{{ r.nombre }}</strong>
+              <span class="chip papel">{{ r.papel }}</span>
+            </div>
+            <div class="progreso">
+              <span [style.width.%]="r.avance_pct"></span>
+            </div>
+            <div class="ruta-datos">
+              <span
+                >{{ r.avance_pct }}% · {{ r.horas_hechas }} de
+                {{ r.horas_total }} h</span
+              >
+              @if (estimado(r.id); as e) {
+                <span>
+                  @if (e.semanas === 0) {
+                    🎉 Al día
+                  } @else if (e.semanas === null) {
+                    ⏸ En pausa
+                  } @else {
+                    ⏳ {{ e.ritmo }} h/sem ({{ e.ritmo_tipo }}) →
+                    {{ fecha(e.eta) }}
+                  }
+                </span>
+              }
+              <span class="flecha">{{ abiertas().has(r.id) ? "▾" : "▸" }}</span>
+            </div>
+            @if (r.siguiente; as s) {
+              <p class="sigue">
+                ▶️ Sigue: {{ s.modulo }} → {{ s.bloque }}
+                @if (s.avance) {
+                  <em> ({{ s.avance }})</em>
+                }
+              </p>
+            }
+          </header>
+
+          @if (esPago(r).length) {
+            <div class="fuentes">
+              @for (fu of esPago(r); track fu.id) {
+                <span class="chip" [class.ok]="fu.estado === 'activa'">
+                  💳 {{ fu.fuente }}:
+                  {{
+                    fu.estado === "activa"
+                      ? "activo" +
+                        (fu.activa_hasta
+                          ? " hasta " + fecha(fu.activa_hasta)
+                          : "")
+                      : "en espera"
+                  }}
+                </span>
+                @if (fu.estado === "activa") {
+                  <button class="btn-mini" (click)="pausarFuente(fu.fuente)">
+                    Pausar
+                  </button>
+                } @else {
+                  <span class="activar">
+                    <input
+                      type="number"
+                      min="1"
+                      max="12"
+                      [(ngModel)]="mesesCoursera"
+                    />
+                    meses
+                    <button
+                      class="btn-mini ok"
+                      (click)="activarFuente(fu.fuente)"
+                    >
+                      Activar {{ fu.fuente }}
+                    </button>
+                  </span>
+                }
+              }
+            </div>
+          }
+
+          @if (abiertas().has(r.id) && arboles()[r.id]; as a) {
+            <div class="arbol">
+              @for (fa of a.fases; track fa.fase) {
+                <div class="fase">
+                  <h4>
+                    {{ fa.fase }}
+                    <small
+                      >{{ pct(fa.hechas, fa.horas) }}% ·
+                      {{ fa.horas | number: "1.0-1" }} h</small
+                    >
+                  </h4>
+                  @for (m of fa.modulos; track m.modulo) {
+                    @if (
+                      !soloPendientes() || m.hechas < m.horas || m.horas === 0
+                    ) {
+                      <div class="modulo">
+                        <button
+                          class="mod-cab"
+                          (click)="
+                            alternarModulo(claveModulo(r.id, fa.fase, m.modulo))
+                          "
+                        >
+                          <span>{{
+                            modulosAbiertos().has(
+                              claveModulo(r.id, fa.fase, m.modulo)
+                            )
+                              ? "▾"
+                              : "▸"
+                          }}</span>
+                          <span class="mod-nombre">{{ m.modulo }}</span>
+                          @if (m.fuente) {
+                            <small class="fuente">{{ m.fuente }}</small>
+                          }
+                          <small>{{ pct(m.hechas, m.horas) }}%</small>
+                        </button>
+                        @if (
+                          modulosAbiertos().has(
+                            claveModulo(r.id, fa.fase, m.modulo)
+                          )
+                        ) {
+                          <ul class="bloques">
+                            @for (b of visibles(m.bloques); track b.id) {
+                              <li
+                                [class]="b.estado"
+                                [class.dup]="b.estado_csv === 'DUPLICADO'"
+                              >
+                                <span class="icono">{{ estadoIcono(b) }}</span>
+                                <span class="b-nombre">
+                                  @if (b.url) {
+                                    <a
+                                      [href]="primeraUrl(b.url)"
+                                      target="_blank"
+                                      rel="noopener"
+                                      >{{ b.bloque }}</a
+                                    >
+                                  } @else {
+                                    {{ b.bloque }}
+                                  }
+                                  @if (b.avance) {
+                                    <em>{{ b.avance }}</em>
+                                  }
+                                  @if (b.estado_csv === "DUPLICADO") {
+                                    <em
+                                      >repetido: cuenta en su ruta original</em
+                                    >
+                                  }
+                                </span>
+                                <small
+                                  >{{ b.horas | number: "1.0-2" }} h
+                                  @if (b.sesiones > 1) {
+                                    · {{ b.sesiones }} franjas
+                                  }
+                                </small>
+                                <span class="b-acciones">
+                                  @if (b.estado !== "hecho") {
+                                    <button
+                                      class="btn-mini ok"
+                                      title="Hecho"
+                                      (click)="marcar(b, 'hecho')"
+                                    >
+                                      ✓
+                                    </button>
+                                    @if (b.estado !== "en_curso") {
+                                      <button
+                                        class="btn-mini"
+                                        title="En curso"
+                                        (click)="marcar(b, 'en_curso')"
+                                      >
+                                        ▶
+                                      </button>
+                                    }
+                                  } @else {
+                                    <button
+                                      class="btn-mini"
+                                      title="Volver a pendiente"
+                                      (click)="marcar(b, 'pendiente')"
+                                    >
+                                      ↩
+                                    </button>
+                                  }
+                                </span>
+                              </li>
+                            }
+                          </ul>
+                        }
+                      </div>
+                    }
+                  }
+                </div>
+              }
+            </div>
+          }
+        </article>
+      }
+    </section>
+
+    <div class="rejilla">
+      <!-- Conceptos y refuerzos -->
+      <section class="tarjeta">
+        <div class="sec-head"><h3>❓ Conceptos pendientes</h3></div>
+        @if (!conceptos().length) {
+          <p class="tenue">Nada por aclarar. 👌</p>
+        }
+        <ul class="lista">
+          @for (c of conceptos(); track c.id) {
+            <li>
+              <span>{{ c.concepto }}</span
+              ><button class="btn-mini ok" (click)="resolverConcepto(c)">
+                💡 Ya entendí
+              </button>
+            </li>
+          }
+        </ul>
+        <form
+          class="fila"
+          (submit)="$event.preventDefault(); agregarConcepto()"
+        >
+          <input
+            [(ngModel)]="nuevoConcepto"
+            name="concepto"
+            placeholder="Concepto que no le quedó claro"
+          />
+          <button class="btn-sec" type="submit">Anotar</button>
+        </form>
+
+        <div class="sec-head sub"><h3>📌 Por reforzar</h3></div>
+        @if (!refuerzos().length) {
+          <p class="tenue">Sin refuerzos pendientes.</p>
+        }
+        <ul class="lista">
+          @for (r of refuerzos(); track r.id) {
+            <li>
+              <span>{{ r.tema }}</span
+              ><button class="btn-mini ok" (click)="reforzado(r)">
+                ✔️ Reforzado
+              </button>
+            </li>
+          }
+        </ul>
+      </section>
+
+      <!-- Proyectos e importar CSV -->
+      <section class="tarjeta">
+        <div class="sec-head"><h3>💼 Proyectos de trabajo</h3></div>
+        <div class="chips">
+          @for (p of proyectos(); track p) {
+            <span class="chip">{{ p }}</span>
+          }
+        </div>
+        <form
+          class="fila"
+          (submit)="$event.preventDefault(); agregarProyecto()"
+        >
+          <input
+            [(ngModel)]="nuevoProyecto"
+            name="proyecto"
+            placeholder="Nuevo proyecto"
+          />
+          <button class="btn-sec" type="submit">Agregar</button>
+        </form>
+
+        <div class="sec-head sub">
+          <h3>⬆️ Agregar o actualizar una ruta (CSV)</h3>
+        </div>
+        <p class="tenue">
+          Nunca borra su avance: lo que no venga en el CSV queda archivado.
+        </p>
+        <div class="fila">
+          <label class="btn-sec archivo"
+            >Elegir CSV<input
+              type="file"
+              accept=".csv,text/csv"
+              (change)="leerCsv($event)"
+              hidden
+          /></label>
+          <input
+            [(ngModel)]="csvRuta"
+            name="csvRuta"
+            placeholder="Nombre de la ruta (si el CSV no trae «plan»)"
+            (change)="vistaPrevia()"
+          />
+        </div>
+        @if (csvVista()) {
+          <pre class="vista"
+            >{{ csvNombre }}
+{{ csvVista() }}</pre
+          >
+          <div class="fila">
+            <button class="btn-sec ok" (click)="aplicarCsv()">
+              ✅ Aplicar
+            </button>
+            <button class="btn-sec" (click)="cancelarCsv()">Cancelar</button>
+          </div>
+        }
+      </section>
+    </div>
+
+    <!-- Bitácora -->
+    <section class="tarjeta">
+      <div class="sec-head"><h3>📓 Bitácora de la semana</h3></div>
+      <pre class="bitacora">{{ bitacora() }}</pre>
+      <form class="fila" (submit)="$event.preventDefault(); agregarNota()">
+        <input
+          [(ngModel)]="nuevaNota"
+          name="nota"
+          placeholder="Nota de estudio (qué funcionó, qué no…)"
+        />
+        <button class="btn-sec" type="submit">Anotar</button>
+      </form>
+    </section>
+  }
+</div>

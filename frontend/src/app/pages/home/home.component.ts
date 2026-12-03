@@ -23,6 +23,7 @@ import {
   SphereComponent,
   SphereState,
 } from '../../shared/components/sphere/sphere.component';
+import { AhoraCardComponent } from '../../shared/components/ahora-card/ahora-card.component';
 
 /** Tras cada respuesta, Jarvis sigue escuchando este tiempo (conversación continua). */
 const SEGUIR_ESCUCHANDO_MS = 8000;
@@ -53,7 +54,7 @@ const ATAJOS = [
 @Component({
   selector: 'app-home',
   standalone: true,
-  imports: [CommonModule, FormsModule, SphereComponent],
+  imports: [CommonModule, FormsModule, SphereComponent, AhoraCardComponent],
   templateUrl: './home.component.html',
   styleUrls: ['./home.component.scss'],
 })
